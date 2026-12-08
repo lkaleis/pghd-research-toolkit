@@ -238,6 +238,7 @@ docs/*
 !docs/event_grouping.md
 !docs/modelling_report.md
 !docs/portability_report.md
+!docs/run_comparison.md
 !docs/methods.md
 !docs/stream_agreement.md
 !docs/source_inspection.md
