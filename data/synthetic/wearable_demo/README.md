@@ -113,6 +113,14 @@ Expected result: **completed with warnings**, because the imperfections above
 are intentional. The tests in `tests/test_ingest.py` and
 `tests/test_wearable_demo.py` check the exact behaviour.
 
+To compare the two fictional patch sensors after ingestion, run the
+[stream agreement example](../../../docs/stream_agreement.md):
+
+```bash
+env -u PYTHONPATH .venv/bin/pghd-ready agree --config configs/agreement/example.yaml \
+  --m1 data/processed/wearable_demo --out data/processed/wearable_demo/agreement
+```
+
 ## Licence and provenance
 
 Created by hand for this repository as synthetic test material. It contains no

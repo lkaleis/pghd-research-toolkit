@@ -109,9 +109,9 @@ The breakfast task and the prediction experiment were designed on CGMacros. Runn
 - Undocumented units and ambiguous formats were recorded as assumptions or rejections, not guessed.
 
 **Limitations exposed**
-- **No file-exclusion option.** Excluding one file meant splitting a glob into two tables.
-- **Header handling.** *Update (2026-12-03):* `read.header_row` now reads files whose header is not on the first line (for example a LibreView export, which has a metadata line above the header). Lines above the header are skipped without being parsed and counted in the ingestion report; source rows and file hashes still refer to the original file. Files with no header row at all (issue 1 in §4) still cannot be read, and there is still only one timestamp format per table.
-- **No item-to-meal aggregation.** Task definitions assume labelled meals.
+- **No file-exclusion option.** Excluding one file meant splitting a glob into two tables. *Update:* `files.exclude` now removes matched files from a glob. The BIG IDEAs configuration still uses the original split.
+- **Header handling.** *Update (2026-12-03):* `read.header_row` now reads files whose header is not on the first line (for example a LibreView export, which has a metadata line above the header). Lines above the header are skipped without being parsed and counted in the ingestion report; source rows and file hashes still refer to the original file. There is still only one timestamp format per table. *Update:* headerless CSV files can now be read by declaring their column names in `read.columns`. This does not resolve issue 1 in §4, whose three missing columns still cannot be identified.
+- **No item-to-meal aggregation.** Task definitions assume labelled meals. *Update:* [`group-events`](event_grouping.md) can now group events by a declared time gap. It has not been applied to the BIG IDEAs food log, and choosing a gap remains a research decision.
 - **Concept coverage.** There are no concepts yet for accelerometry, blood volume pulse, electrodermal activity, inter-beat interval or skin temperature.
 
 ## 8. Reproduce

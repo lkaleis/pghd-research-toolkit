@@ -41,6 +41,8 @@ CGMacros dataset under `data/raw/cgmacros` and must respect its licence. Run the
 - Explain the problem, the resulting behaviour, and how you verified it. Include relevant
   test commands and results; add a synthetic regression case for a bug fix.
 - Update the relevant configuration examples or methods documentation when behaviour changes.
+  `docs/` is git-ignored by default: a new public guide also needs a `!docs/<name>.md` line in
+  `.gitignore`. Link it from [docs/methods.md](docs/methods.md) and the README table if it adds a command.
 - Keep shared core code independent of particular datasets and conditions. Record assumptions,
   transformations and exclusions explicitly rather than silently correcting source values.
 

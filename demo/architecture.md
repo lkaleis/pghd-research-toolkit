@@ -18,13 +18,14 @@ flowchart TB
     classDef data fill:#f1f5f9,stroke:#64748b,color:#0f172a
 
     subgraph IN["Heterogeneous PGHD inputs"]
-        RAW["Delimited-text source files<br/>(CGMacros: 45 per-participant CSVs + bio.csv)"]:::data
+        RAW["CSV files or named .xlsx worksheets<br/>(CGMacros: 45 per-participant CSVs + bio.csv)"]:::data
+        INSP["core.source_inspection (pghd-ready inspect)<br/>headers, cell types, bounded preview"]:::core
         SRC["Source configuration<br/>configs/sources/cgmacros.yaml"]:::study
         CON["Concept registries<br/>configs/concepts/shared.yaml<br/>configs/conditions/cardiometabolic.yaml"]:::cond
     end
 
     subgraph INTEG["Integration (pghd-ready ingest)"]
-        ING["core.ingest · core.transforms · core.units<br/>core.concepts · core.annotations · core.sampling"]:::core
+        ING["core.ingest · core.xlsx · core.transforms · core.units<br/>core.concepts · core.annotations · core.sampling"]:::core
         PROV["core.provenance<br/>manifest, file hashes, transform log"]:::core
     end
 
@@ -35,10 +36,14 @@ flowchart TB
         RULE["Rule + verified reference<br/>configs/quality/rules/cardiometabolic.yaml<br/>configs/quality/references.yaml"]:::cond
         APP["Per-dataset application + run authorisation<br/>configs/quality/applications/cgmacros.yaml"]:::study
         PROF["core.profiling (pghd-ready profile)<br/>completeness, coverage, intervals, gaps, sampling origin"]:::core
+        READY["core.readiness (pghd-ready assess)<br/>researcher-declared thresholds: pass, warn, fail, not assessed"]:::core
+        AGREE["core.agreement (pghd-ready agree)<br/>descriptive agreement between two streams"]:::core
+        CMP["core.run_comparison (pghd-ready compare-runs)<br/>differences between two recorded runs"]:::core
     end
 
-    subgraph PREP["Task-specific analytical preparation (pghd-ready prepare)"]
-        ALIGN["core.alignment · core.eligibility<br/>event windows, neighbouring events,<br/>attribute joins, eligibility ledger and funnel"]:::core
+    subgraph PREP["Analytical preparation"]
+        GROUP["core.event_groups (pghd-ready group-events)<br/>gap-based event groups with membership lineage"]:::core
+        ALIGN["core.alignment · core.eligibility (pghd-ready prepare)<br/>event windows, neighbouring events,<br/>attribute joins, eligibility ledger and funnel"]:::core
         TASK["Breakfast glucose-response task<br/>configs/tasks/postprandial_breakfast.yaml<br/>conditions/cardiometabolic/tasks/postprandial.py"]:::study
     end
 
@@ -51,6 +56,7 @@ flowchart TB
 
     OUT[("Research outputs<br/>aggregate reports, metrics, model metadata, manifests<br/>(participant-level files stay local)")]:::data
 
+    RAW -. "before mapping" .-> INSP
     RAW --> ING
     SRC --> ING
     CON --> ING
@@ -60,6 +66,11 @@ flowchart TB
     RULE --> CONS
     APP --> CONS
     REP --> PROF
+    PROF --> READY
+    REP --> AGREE
+    REP --> CMP
+    PROF --> CMP
+    REP --> GROUP
     REP --> ALIGN
     TASK --> ALIGN
     ALIGN --> AT
@@ -68,14 +79,18 @@ flowchart TB
     REP -. "fasting glucose (refinement only)" .-> REF
     CONS --> OUT
     PROF --> OUT
+    READY --> OUT
+    AGREE --> OUT
+    CMP --> OUT
+    GROUP --> OUT
     AT --> OUT
     EXP --> OUT
     REF --> OUT
 ```
 
 Reading the diagram:
-- **Integration is configuration-first.** CGMacros is ingested through YAML alone, with no CGMacros-specific Python code. The engine's built-in declarative transforms cover column mapping, units, documented limits and error codes. A transform registry exists for sources that need custom code.
-- **Quality assessment is standalone.** It needs no task, model or labels, and it does not change the data.
+- **Integration is configuration-first.** CGMacros and BIG IDEAs Lab are each ingested through YAML alone, with no source-specific Python code. `inspect` helps write that YAML by showing a file's structure without ingesting it. The engine's built-in declarative transforms cover column mapping, units, documented limits and error codes. A transform registry exists for sources that need custom code.
+- **Quality assessment is standalone.** It needs no task, model or labels, and it does not change the data. Readiness thresholds are declared by the researcher; none are built in.
 - **Research logic sits at the edges.**
   - The core alignment and eligibility modules know nothing about glucose or meals; the breakfast-specific definitions are in the task config and module.
   - The prediction experiments are single-purpose modules, not a model framework.
@@ -91,10 +106,11 @@ flowchart LR
 
     subgraph G["Reusable toolkit · src/pghd_ready/core + cli.py"]
         direction TB
-        g1["ingest, config, transforms, units, concepts"]:::core
+        g0["source_inspection"]:::core
+        g1["ingest, xlsx, config, transforms, units, concepts"]:::core
         g2["schemas, annotations, sampling, provenance, io, report"]:::core
-        g3["consistency, profiling"]:::core
-        g4["alignment, eligibility"]:::core
+        g3["consistency, profiling, readiness, agreement, run_comparison"]:::core
+        g4["event_groups, alignment, eligibility"]:::core
     end
     subgraph C["Cardiometabolic · src/pghd_ready/conditions/cardiometabolic + configs"]
         direction TB
@@ -128,16 +144,25 @@ flowchart LR
     ING -->|participant-attributes hash checked by| RF
 ```
 
-The quality profile has its own manifest (`profile_manifest.json`) that hashes the ingestion outputs it read. The consistency check writes no files; it runs in memory and is gated by content hashes of the approved rule and of the dataset application.
+The quality profile has its own manifest (`profile_manifest.json`) that hashes the ingestion outputs it read. The other commands follow the same pattern:
+
+| Command | Manifest | Checks on its inputs |
+|---|---|---|
+| `assess` | `readiness_manifest.json` | Refuses a profile table whose hash does not match `profile_manifest.json` |
+| `agree` | `agreement_manifest.json` | Hashes the observations, ingestion manifest and agreement config |
+| `group-events` | `group_manifest.json` | Hashes the events table and config; records the ingestion annotations |
+| `compare-runs` | `comparison_manifest.json` | Refuses runs whose summaries, or profiles whose linkage, do not match their recorded hashes |
+
+`inspect` writes nothing. The consistency check writes no files; it runs in memory and is gated by content hashes of the approved rule and of the dataset application.
 
 ## What is and is not implemented
 
 | Area | Implemented | Not implemented (yet) |
 |---|---|---|
-| Inputs | Delimited text (CSV) via YAML configuration; a transform registry for custom code | JSON, FHIR, Open mHealth, free text |
+| Inputs | CSV (including headerless files and file exclusions) and named `.xlsx` worksheets via YAML configuration; read-only source inspection; a transform registry for custom code | `.xls`/`.xlsm`, JSON, FHIR, Open mHealth, free text |
 | Representation | Observations, events, participant attributes and streams; three-state sampling origin; flags and annotations | Medication and patient-reported representations |
 | Consistency checks | One rule type (linear derivation); one rule (non-HDL); review-mode run | File writers, a CLI, plausibility rules |
-| Data-quality profiling | Descriptive profiling per participant, stream and day | Libre–Dexcom agreement, event and attribute profiling, figures |
-| Task preparation | Generic windows and eligibility; one task (breakfast iAUC) | Lunch and dinner, use of the quality profile in eligibility |
+| Data-quality profiling | Descriptive profiling per participant, stream and day; readiness checks against declared thresholds; descriptive two-stream agreement (synthetic data only); comparison of two recorded runs | Agreement run on CGMacros Libre–Dexcom, event and attribute profiling, figures |
+| Task preparation | Gap-based event grouping; generic windows and eligibility; one task (breakfast iAUC) | Lunch and dinner, use of readiness results in eligibility |
 | Prediction | Two bounded experiments on one dataset | A general modelling framework, external validation |
-| Sources tested | CGMacros; one fictional synthetic dataset | A second real dataset |
+| Sources tested | CGMacros (full workflow); BIG IDEAs Lab (ingestion and profiling); one fictional dataset | Task preparation or prediction on a second real dataset |

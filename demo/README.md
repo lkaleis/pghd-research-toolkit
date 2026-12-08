@@ -30,6 +30,8 @@ PGHD-Ready makes each of these steps explicit, configurable, reviewable and repr
 
 Each stage reads the previous stage's outputs without modifying them, and writes a manifest of file hashes ([lineage diagram](architecture.md#provenance-and-lineage)).
 
+Optional commands support these stages but are not used in the worked example below: [`inspect`](../docs/source_inspection.md) a source before mapping it, [`assess`](../docs/readiness_checks.md) a profile against declared thresholds, [`agree`](../docs/stream_agreement.md) two streams, [`group-events`](../docs/event_grouping.md) by a declared gap, and [`compare-runs`](../docs/run_comparison.md).
+
 ## 3. Three layers: what is reusable and what is research-specific
 
 | Layer | What it contains | Where |
@@ -175,7 +177,7 @@ None of these differences is distinguishable from zero, so none of the refinemen
 - **Interpolated glucose data:** the released CGM values were interpolated to one-minute rows by the dataset authors, which may affect both the pre-meal baseline and the iAUC.
 - **Dataset-derived outcome:** the signed iAUC is an analytical construct, not a clinically validated measure of glucose response.
 - **No demonstrated clinical utility** or generalisability to other populations, devices, conditions or meal settings.
-- **Toolkit scope:** delimited-text inputs only, one consistency rule, no plausibility rules or Libre–Dexcom agreement yet, and one task on one real dataset ([full list](architecture.md#what-is-and-is-not-implemented)).
+- **Toolkit scope:** CSV and `.xlsx` inputs only, one consistency rule, no plausibility rules, Libre–Dexcom agreement not yet run on CGMacros, and one task on one real dataset ([full list](architecture.md#what-is-and-is-not-implemented)).
 
 ## 7. Reproduce the example
 
@@ -183,11 +185,11 @@ None of these differences is distinguishable from zero, so none of the refinemen
 
 ```bash
 git clone https://github.com/lkaleis/pghd-research-toolkit.git && cd pghd-research-toolkit
-python -m venv .venv && .venv/bin/pip install -r requirements.txt -e ".[dev,experiment]"
+python -m venv .venv && .venv/bin/pip install -r requirements.txt -e ".[dev,experiment,excel]"
 env -u PYTHONPATH .venv/bin/python -m pytest          # synthetic tests always run; CGMacros tests skip without the data
 ```
 
-The `experiment` extra (scikit-learn) is needed only for the random forest.
+The `experiment` extra (scikit-learn) is needed only for the random forest; `excel` (openpyxl) only for `.xlsx` files.
 
 **Try it without any download.** The repository ships a small, entirely fictional dataset with deliberate problems:
 

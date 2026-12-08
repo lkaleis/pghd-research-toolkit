@@ -10,3 +10,5 @@ pytest>=8.0
 # Optional (extra 'experiment': pip install -e ".[experiment]"): only the prediction experiment's random forest
 # needs it; the naive and linear models run without it.
 # scikit-learn>=1.4
+# Optional (extra 'excel': pip install -e ".[excel]"): only needed for .xlsx inspection and ingestion.
+# openpyxl>=3.1.5,<4
