@@ -1,8 +1,13 @@
 # Contributing
 
 Contributions that make PGHD workflows easier to reproduce, inspect and test are welcome.
-For a new research definition, dataset adapter or change in analytical assumptions, describe
-the intended behaviour and supporting evidence in an issue before implementing a large change.
+
+**Open an issue before starting a new feature, architectural change, research definition,
+dataset adapter or change in analytical assumptions.** Describe the problem, the intended
+behaviour and any supporting evidence, and wait for the maintainer to agree the approach.
+The maintainer makes the final decision on scope and direction. Small fixes (bugs, typos,
+documentation) can go straight to a pull request. Larger pull requests without an agreed
+issue may be paused or declined.
 
 ## Set up and test
 
@@ -11,16 +16,16 @@ Use Python 3.11 or later. CI runs on Python 3.11 and 3.14.
 ```bash
 python -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -e ".[dev,experiment]"
+.venv/bin/python -m pip install -e ".[dev,experiment,excel]"
 env -u PYTHONPATH .venv/bin/python -m pytest -m "not real_data"
 ```
 
-The `experiment` extra enables the random-forest tests as well as the other modelling tests.
+The `experiment` extra enables the random-forest tests; `excel` enables the `.xlsx` tests.
 The command above runs the synthetic suite, including the fictional wearable demonstration;
 it requires no research dataset downloads or credentials. On Windows, use the corresponding
 commands under `.venv\Scripts` and clear `PYTHONPATH` if it is set.
 
-CI also builds and installs the package with `python -m pip install ".[dev,experiment]"`,
+CI also builds and installs the package with `python -m pip install ".[dev,experiment,excel]"`,
 checks dependencies with `python -m pip check`, and checks the `pghd-ready --help` entry point.
 The workflow runs for pull requests and branch pushes, including pushes to `main`, so forks
 can check changes before opening a pull request.
@@ -31,6 +36,7 @@ CGMacros dataset under `data/raw/cgmacros` and must respect its licence. Run the
 
 ## Prepare a pull request
 
+- Link the issue where the approach was agreed (not needed for small fixes).
 - Keep the change focused and open a branch from the current `main`.
 - Explain the problem, the resulting behaviour, and how you verified it. Include relevant
   test commands and results; add a synthetic regression case for a bug fix.

@@ -129,7 +129,7 @@ I'd welcome input on:
 - Existing tools or approaches that address parts of this problem.
 - Opportunities to test the toolkit against additional public datasets.
 
-Please open a [GitHub issue](https://github.com/lkaleis/pghd-research-toolkit/issues) to share feedback or discuss contributions.
+Please open a [GitHub issue](https://github.com/lkaleis/pghd-research-toolkit/issues) to share feedback or propose a contribution. For new features or architectural changes, please open an issue and agree the approach before starting a pull request.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, synthetic test commands and pull-request guidance.
 
