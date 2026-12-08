@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1696 780" width="1696" height="780" role="img" aria-label="PGHD-Ready workflow. Inputs: source files (CSV or named xlsx worksheets), an optional inspect step, and config files. Main path: integrate, profile, prepare, predict. Optional tools: check consistency and agree streams read integration output; assess readiness and compare runs read profile output; group events supports preparation. Every command that writes files also writes a manifest." font-family="'Public Sans','Segoe UI',Helvetica,Arial,sans-serif">
+<rect width="1696" height="780" rx="20" fill="#F6F3EC"/>
+<rect x="32" y="32" width="300" height="150" rx="16" fill="#F2B544"/>
+<text x="52" y="80" font-size="27" fill="#12263A" font-weight="600">Your data</text>
+<text x="52" y="116" font-size="22" fill="#12263A" font-weight="400">Files plus one</text>
+<text x="52" y="146" font-size="22" fill="#12263A" font-weight="400">config per dataset</text>
+<rect x="364" y="32" width="406" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="388" y="80" font-size="29" fill="#12263A" font-weight="600">Source files</text>
+<text x="388" y="116" font-size="21" fill="#4A5A68" font-weight="400">CSV files, or named</text>
+<text x="388" y="144" font-size="21" fill="#4A5A68" font-weight="400">.xlsx worksheets</text>
+<rect x="811" y="32" width="406" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="835" y="80" font-size="29" fill="#12263A" font-weight="600">Inspect</text>
+<rect x="961" y="58" width="90" height="26" rx="13" fill="#F6F3EC" stroke="#0F6B6B" stroke-width="2"/>
+<text x="970" y="76" font-size="16" fill="#0F6B6B" font-weight="600">optional</text>
+<text x="835" y="116" font-size="18" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready inspect</text>
+<text x="835" y="148" font-size="21" fill="#4A5A68" font-weight="400">see headers before mapping</text>
+<rect x="1258" y="32" width="406" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1282" y="80" font-size="29" fill="#12263A" font-weight="600">Config files</text>
+<text x="1282" y="116" font-size="21" fill="#4A5A68" font-weight="400">one source file per dataset,</text>
+<text x="1282" y="144" font-size="21" fill="#4A5A68" font-weight="400">plus shared concept lists</text>
+<path d="M773 101h18v-9l16 15-16 15v-9h-18z" fill="#0F6B6B"/>
+<path d="M1220 101h18v-9l16 15-16 15v-9h-18z" fill="#0F6B6B"/>
+<rect x="32" y="206" width="300" height="150" rx="16" fill="#12263A"/>
+<text x="52" y="254" font-size="27" fill="#F6F3EC" font-weight="600">Main path</text>
+<text x="52" y="290" font-size="22" fill="#F6F3EC" font-weight="400">Each step reads the</text>
+<text x="52" y="320" font-size="22" fill="#F6F3EC" font-weight="400">last, never edits it</text>
+<rect x="364" y="206" width="295" height="150" rx="14" fill="#12263A"/>
+<text x="384" y="248" font-size="28" fill="#F6F3EC" font-weight="600">Integrate</text>
+<text x="384" y="280" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready ingest</text>
+<text x="384" y="314" font-size="19" fill="#B9C7D3" font-weight="400">read each source into</text>
+<text x="384" y="340" font-size="19" fill="#B9C7D3" font-weight="400">one common format</text>
+<path d="M662 275h18v-9l16 15-16 15v-9h-18z" fill="#0F6B6B"/>
+<rect x="699" y="206" width="295" height="150" rx="14" fill="#12263A"/>
+<text x="719" y="248" font-size="28" fill="#F6F3EC" font-weight="600">Profile</text>
+<text x="719" y="280" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready profile</text>
+<text x="719" y="314" font-size="19" fill="#B9C7D3" font-weight="400">coverage, gaps and</text>
+<text x="719" y="340" font-size="19" fill="#B9C7D3" font-weight="400">regularity per stream</text>
+<path d="M997 275h18v-9l16 15-16 15v-9h-18z" fill="#0F6B6B"/>
+<rect x="1034" y="206" width="295" height="150" rx="14" fill="#12263A"/>
+<text x="1054" y="248" font-size="28" fill="#F6F3EC" font-weight="600">Prepare</text>
+<text x="1054" y="280" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready prepare</text>
+<text x="1054" y="314" font-size="19" fill="#B9C7D3" font-weight="400">align events to windows</text>
+<text x="1054" y="340" font-size="19" fill="#B9C7D3" font-weight="400">and check eligibility</text>
+<path d="M1332 275h18v-9l16 15-16 15v-9h-18z" fill="#0F6B6B"/>
+<rect x="1369" y="206" width="295" height="150" rx="14" fill="#12263A"/>
+<text x="1389" y="248" font-size="28" fill="#F6F3EC" font-weight="600">Predict</text>
+<text x="1389" y="280" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">python -m experiment</text>
+<text x="1389" y="314" font-size="19" fill="#B9C7D3" font-weight="400">test predictions for</text>
+<text x="1389" y="340" font-size="19" fill="#B9C7D3" font-weight="400">unseen participants</text>
+<rect x="32" y="380" width="300" height="236" rx="16" fill="#0F6B6B"/>
+<text x="52" y="428" font-size="27" fill="#F6F3EC" font-weight="600">Optional tools</text>
+<text x="52" y="464" font-size="22" fill="#F6F3EC" font-weight="400">Run them when a</text>
+<text x="52" y="494" font-size="22" fill="#F6F3EC" font-weight="400">question needs them</text>
+<path d="M378 356V561" stroke="#0F6B6B" stroke-width="3" fill="none"/>
+<path d="M378 435h14" stroke="#0F6B6B" stroke-width="3"/>
+<rect x="392" y="380" width="267" height="110" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="410" y="416" font-size="23" fill="#12263A" font-weight="600">Check consistency</text>
+<text x="410" y="444" font-size="15" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">Python API</text>
+<text x="410" y="472" font-size="17" fill="#4A5A68" font-weight="400">values vs definitions</text>
+<path d="M378 561h14" stroke="#0F6B6B" stroke-width="3"/>
+<rect x="392" y="506" width="267" height="110" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="410" y="542" font-size="23" fill="#12263A" font-weight="600">Agree streams</text>
+<text x="410" y="570" font-size="15" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready agree</text>
+<text x="410" y="598" font-size="17" fill="#4A5A68" font-weight="400">compare two streams</text>
+<path d="M713 356V561" stroke="#0F6B6B" stroke-width="3" fill="none"/>
+<path d="M713 435h14" stroke="#0F6B6B" stroke-width="3"/>
+<rect x="727" y="380" width="267" height="110" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="745" y="416" font-size="23" fill="#12263A" font-weight="600">Assess readiness</text>
+<text x="745" y="444" font-size="15" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready assess</text>
+<text x="745" y="472" font-size="17" fill="#4A5A68" font-weight="400">your declared thresholds</text>
+<path d="M713 561h14" stroke="#0F6B6B" stroke-width="3"/>
+<rect x="727" y="506" width="267" height="110" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="745" y="542" font-size="23" fill="#12263A" font-weight="600">Compare runs</text>
+<text x="745" y="570" font-size="15" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready compare-runs</text>
+<text x="745" y="598" font-size="17" fill="#4A5A68" font-weight="400">what changed, run to run</text>
+<path d="M1048 356V435" stroke="#0F6B6B" stroke-width="3" fill="none"/>
+<path d="M1048 435h14" stroke="#0F6B6B" stroke-width="3"/>
+<rect x="1062" y="380" width="267" height="110" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1080" y="416" font-size="23" fill="#12263A" font-weight="600">Group events</text>
+<text x="1080" y="444" font-size="15" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">pghd-ready group-events</text>
+<text x="1080" y="472" font-size="17" fill="#4A5A68" font-weight="400">group by a declared gap</text>
+<text x="1389" y="420" font-size="19" fill="#4A5A68" font-weight="400">Two bounded experiments</text>
+<text x="1389" y="446" font-size="19" fill="#4A5A68" font-weight="400">on CGMacros; see the</text>
+<text x="1389" y="472" font-size="19" fill="#4A5A68" font-weight="400">modelling report</text>
+<rect x="32" y="640" width="1632" height="64" rx="14" fill="#0F6B6B"/>
+<text x="56" y="681" font-size="23" fill="#F6F3EC" font-weight="400">Provenance: every command that writes files also writes a receipt of input and output hashes, config and code version</text>
+<text x="32" y="750" font-size="22" fill="#4A5A68" font-weight="400">Dark = main path. Outlined = optional tool, linked to the step whose output it reads.</text>
+</svg>

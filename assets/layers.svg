@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1696 720" width="1696" height="720" role="img" aria-label="PGHD-Ready layers. Study-specific: CGMacros, BIG IDEAs Lab, breakfast task, iAUC experiments. They use the cardiometabolic condition module: concepts and units, meal event schema, non-HDL rule. Both use the shared core: read sources, common format, check quality, prepare tasks. The core never names a dataset or condition." font-family="'Public Sans','Segoe UI',Helvetica,Arial,sans-serif">
+<rect width="1696" height="720" rx="20" fill="#F6F3EC"/>
+<rect x="32" y="32" width="300" height="150" rx="16" fill="#F2B544"/>
+<text x="52" y="80" font-size="27" fill="#12263A" font-weight="600">Study-specific</text>
+<text x="52" y="116" font-size="22" fill="#12263A" font-weight="400">One dataset or one</text>
+<text x="52" y="146" font-size="22" fill="#12263A" font-weight="400">research task</text>
+<rect x="364" y="32" width="310" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="386" y="80" font-size="27" fill="#12263A" font-weight="600">CGMacros</text>
+<text x="386" y="116" font-size="20" fill="#4A5A68" font-weight="400">source config</text>
+<text x="386" y="144" font-size="20" fill="#4A5A68" font-weight="400">+ consistency setup</text>
+<rect x="694" y="32" width="310" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="716" y="80" font-size="27" fill="#12263A" font-weight="600">BIG IDEAs Lab</text>
+<text x="716" y="116" font-size="20" fill="#4A5A68" font-weight="400">source config</text>
+<text x="716" y="144" font-size="20" fill="#4A5A68" font-weight="400">ingest and profile</text>
+<rect x="1024" y="32" width="310" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1046" y="80" font-size="27" fill="#12263A" font-weight="600">Breakfast task</text>
+<text x="1046" y="116" font-size="20" fill="#4A5A68" font-weight="400">task config</text>
+<text x="1046" y="144" font-size="20" fill="#4A5A68" font-weight="400">+ task module</text>
+<rect x="1354" y="32" width="310" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1376" y="80" font-size="27" fill="#12263A" font-weight="600">iAUC experiments</text>
+<text x="1376" y="116" font-size="20" fill="#4A5A68" font-weight="400">reference +</text>
+<text x="1376" y="144" font-size="20" fill="#4A5A68" font-weight="400">refinement</text>
+<path d="M513.0 192v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M843.0 192v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M1173.0 192v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M1503.0 192v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<rect x="32" y="232" width="300" height="150" rx="16" fill="#0F6B6B"/>
+<text x="52" y="280" font-size="27" fill="#F6F3EC" font-weight="600">Condition module</text>
+<text x="52" y="316" font-size="22" fill="#F6F3EC" font-weight="400">Clinical meaning,</text>
+<text x="52" y="346" font-size="22" fill="#F6F3EC" font-weight="400">e.g. cardiometabolic</text>
+<rect x="364" y="232" width="420" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="388" y="280" font-size="27" fill="#12263A" font-weight="600">Concepts and units</text>
+<text x="388" y="316" font-size="20" fill="#4A5A68" font-weight="400">glucose, lipids,</text>
+<text x="388" y="344" font-size="20" fill="#4A5A68" font-weight="400">body measurements</text>
+<rect x="804" y="232" width="420" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="828" y="280" font-size="27" fill="#12263A" font-weight="600">Meal event schema</text>
+<text x="828" y="316" font-size="20" fill="#4A5A68" font-weight="400">what a logged</text>
+<text x="828" y="344" font-size="20" fill="#4A5A68" font-weight="400">meal contains</text>
+<rect x="1244" y="232" width="420" height="150" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1268" y="280" font-size="27" fill="#12263A" font-weight="600">Non-HDL rule</text>
+<text x="1268" y="316" font-size="20" fill="#4A5A68" font-weight="400">NCEP ATP III definition,</text>
+<text x="1268" y="344" font-size="20" fill="#4A5A68" font-weight="400">approval-gated</text>
+<path d="M568.0 392v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M1008.0 392v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M1448.0 392v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<rect x="32" y="432" width="300" height="210" rx="16" fill="#12263A"/>
+<text x="52" y="480" font-size="27" fill="#F6F3EC" font-weight="600">Shared core</text>
+<text x="52" y="516" font-size="22" fill="#F6F3EC" font-weight="400">Reusable: never</text>
+<text x="52" y="546" font-size="22" fill="#F6F3EC" font-weight="400">names a device</text>
+<text x="52" y="576" font-size="22" fill="#F6F3EC" font-weight="400">or a disease</text>
+<rect x="364" y="432" width="310" height="210" rx="14" fill="#12263A"/>
+<text x="386" y="478" font-size="27" fill="#F6F3EC" font-weight="600">Read sources</text>
+<text x="386" y="518" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">source_inspection</text>
+<text x="386" y="546" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">ingest · xlsx · config</text>
+<text x="386" y="574" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">transforms · units</text>
+<text x="386" y="602" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">concepts</text>
+<rect x="694" y="432" width="310" height="210" rx="14" fill="#12263A"/>
+<text x="716" y="478" font-size="27" fill="#F6F3EC" font-weight="600">Common format</text>
+<text x="716" y="518" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">schemas · annotations</text>
+<text x="716" y="546" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">sampling · provenance</text>
+<text x="716" y="574" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">io · report</text>
+<rect x="1024" y="432" width="310" height="210" rx="14" fill="#12263A"/>
+<text x="1046" y="478" font-size="27" fill="#F6F3EC" font-weight="600">Check quality</text>
+<text x="1046" y="518" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">consistency · profiling</text>
+<text x="1046" y="546" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">readiness · agreement</text>
+<text x="1046" y="574" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">run_comparison</text>
+<rect x="1354" y="432" width="310" height="210" rx="14" fill="#12263A"/>
+<text x="1376" y="478" font-size="27" fill="#F6F3EC" font-weight="600">Prepare tasks</text>
+<text x="1376" y="518" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">event_groups</text>
+<text x="1376" y="546" font-size="17" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">alignment · eligibility</text>
+<text x="32" y="690" font-size="22" fill="#4A5A68" font-weight="400">Arrows point from what uses to what is used. An automated test fails if core code names a dataset or condition.</text>
+</svg>
