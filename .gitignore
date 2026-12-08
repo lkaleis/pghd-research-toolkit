@@ -242,10 +242,8 @@ docs/*
 !docs/methods.md
 !docs/stream_agreement.md
 !docs/source_inspection.md
+!docs/readiness_checks.md
 planning/
 
 # Participant-level generated reports
 reports/local/
-
-# Public guide for researcher-declared readiness checks
-!docs/readiness_checks.md

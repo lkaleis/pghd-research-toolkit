@@ -35,16 +35,16 @@ See the [architecture page](demo/architecture.md) for the detailed view.
 
 | Capability | Current implementation |
 |---|---|
-| **Data integration** | Configuration-driven CSV and XLSX worksheet ingestion into a common representation of observations, events, participant attributes and data streams. Preserves source context, rejected records and assumptions. |
-| **Data-quality assessment** | Participant-, stream- and day-level profiling of completeness, timestamp coverage, sampling intervals and gaps. |
+| **Source inspection** | [Read-only preview](docs/source_inspection.md) of a CSV or Excel file's sheets, headers and cell types before mapping it. |
+| **Data integration** | Configuration-driven CSV and [XLSX worksheet](docs/excel_ingestion.md) ingestion into a common representation of observations, events, participant attributes and data streams. Preserves source context, rejected records and assumptions. |
+| **Data-quality assessment** | Participant-, stream- and day-level profiling of completeness, timestamp coverage, sampling intervals and gaps. [Readiness checks](docs/readiness_checks.md) apply researcher-declared thresholds to the profile and report pass, warn, fail or not assessed. |
+| **Stream agreement** | [Descriptive comparison](docs/stream_agreement.md) of two streams measuring the same concept, with recorded pairing and exclusion rules. Not evidence of clinical interchangeability. |
 | **Consistency checks** | Checks reported values against published definitions. Currently one check: non-HDL cholesterol (Python API). |
 | **Analytical preparation** | [Configurable event grouping](docs/event_grouping.md) with membership lineage and attribute coverage; event-based temporal alignment, eligibility assessment and preparation of a breakfast glucose-response research task. |
 | **Predictive evaluation** | A bounded modelling experiment using participant-level validation to evaluate prediction of breakfast glucose-response measures. |
-| **Provenance and reproducibility** | Run manifests, input/output checksums, configuration tracking and code-version metadata. |
+| **Provenance and reproducibility** | Run manifests, input/output checksums, configuration tracking and code-version metadata. [Run comparison](docs/run_comparison.md) shows what changed between two recorded runs. |
 
 The toolkit is configuration-driven, with shared processing components and condition-specific research definitions. Commands, definitions and caveats are in the [methods notes](docs/methods.md).
-
-[Readiness checks](docs/readiness_checks.md) apply explicitly configured thresholds to quality profiles and distinguish passing checks, warnings, failures and unavailable assessments.
 
 ## Tested on
 
@@ -61,10 +61,6 @@ Testing on two independently structured research datasets has provided an initia
 **Important research caveat:** The predictive experiment uses CGMacros-derived breakfast glucose-response measures. The dataset contains CGM readings interpolated by the original authors to one-minute intervals. Results are based on a small cohort, internal validation and a derived analytical outcome. They are not clinical findings and have not been externally validated.
 
 See the [modelling report](docs/modelling_report.md) and [portability report](docs/portability_report.md) for methodology, results and limitations.
-
-## Comparing observation streams
-
-The [`agree` command](docs/stream_agreement.md) pairs two streams measuring the same concept in the same unit, using exact timestamps or a declared nearest-match tolerance. It records exclusions, sampling-origin policy and pair lineage, and reports descriptive differences. These summaries do not establish clinical interchangeability or external validity.
 
 ## Current scope and limitations
 
@@ -96,10 +92,12 @@ git clone https://github.com/lkaleis/pghd-research-toolkit.git
 cd pghd-research-toolkit
 
 python -m venv .venv
-.venv/bin/pip install -r requirements.txt -e ".[dev,experiment]"
+.venv/bin/pip install -r requirements.txt -e ".[dev,experiment,excel]"
 
-env -u PYTHONPATH .venv/bin/python -m pytest
+env -u PYTHONPATH .venv/bin/python -m pytest -m "not real_data"
 ```
+
+The `experiment` extra is needed only for the random forest, and `excel` only for `.xlsx` files. Tests marked `real_data` need a local copy of CGMacros; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 To try ingestion without downloading anything, run the [fictional-data example](demo/README.md#7-reproduce-the-example). The full worked example uses CGMacros.
 
@@ -116,8 +114,6 @@ Real research datasets must be downloaded separately and used in accordance with
 - Make analytical decisions and outputs traceable and reproducible.
 
 ## Feedback and contributing
-
-To audit a dataset or configuration update, [compare two ingestion runs](docs/run_comparison.md) using their recorded input hashes, configurations and aggregate results.
 
 This project is actively evolving, and feedback from practitioners and researchers is particularly valuable.
 

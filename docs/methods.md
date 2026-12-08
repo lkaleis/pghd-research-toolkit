@@ -23,7 +23,15 @@ Data streams can carry optional domain tags. The tags describe data; they are no
   --out       data/processed/wearable_demo
 ```
 
-The run writes standardised Parquet tables, audit files and `ingestion_report.md`, which explains in plain language what was read, mapped, transformed, flagged or rejected. A successful run does not mean the data are fit for any particular analysis. Files with metadata lines above the header (for example LibreView exports) are read with `read: {header_row: N}`; this has been tested on a synthetic LibreView-style file only.
+The run writes standardised Parquet tables, audit files and `ingestion_report.md`, which explains in plain language what was read, mapped, transformed, flagged or rejected. A successful run does not mean the data are fit for any particular analysis.
+
+Reading options in the source configuration:
+- **Metadata above the header** (for example LibreView exports): `read: {header_row: N}`. Tested on a synthetic LibreView-style file only.
+- **No header row:** declare the column names with `read: {columns: [...]}` (CSV only).
+- **Excluding files from a glob:** `files: {glob: ..., exclude: [...]}`.
+- **Excel worksheets:** `read: {format: xlsx, sheet: ...}`; see [Excel ingestion](excel_ingestion.md).
+
+Use [`pghd-ready inspect`](source_inspection.md) to see a file's structure before writing its configuration.
 
 ## Data-quality profiling
 
@@ -43,6 +51,16 @@ The run writes standardised Parquet tables, audit files and `ingestion_report.md
 - **Dates are shifted** in CGMacros, so calendar days are not real dates.
 
 The `--m1` option used by several commands is the output directory of an ingestion run.
+
+## Other commands
+
+| Command | Purpose | Guide |
+|---|---|---|
+| `inspect` | Show a CSV or worksheet's structure before mapping it | [Source inspection](source_inspection.md) |
+| `assess` | Apply researcher-declared thresholds to a quality profile | [Readiness checks](readiness_checks.md) |
+| `agree` | Descriptive agreement between two streams of one concept | [Stream agreement](stream_agreement.md) |
+| `group-events` | Group events by a declared time gap, with membership lineage | [Event grouping](event_grouping.md) |
+| `compare-runs` | Compare inputs, configuration and aggregate results of two runs | [Run comparison](run_comparison.md) |
 
 ## Task preparation: breakfast glucose response
 
