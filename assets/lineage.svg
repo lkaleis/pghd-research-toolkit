@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1696 500" width="1696" height="500" role="img" aria-label="PGHD-Ready lineage. Raw files are hashed into the ingestion manifest. The task manifest records the ingestion hashes. The experiment checks the analysis-table hash, and the refinement checks the experiment predictions and the ingestion attribute table. Profile, agreement and event-group manifests record ingestion hashes; readiness checks the profile, and run comparison checks both runs." font-family="'Public Sans','Segoe UI',Helvetica,Arial,sans-serif">
+<rect width="1696" height="500" rx="20" fill="#F6F3EC"/>
+<rect x="32" y="32" width="260" height="140" rx="14" fill="#F2B544"/>
+<text x="52" y="76" font-size="26" fill="#12263A" font-weight="600">Raw files</text>
+<text x="52" y="112" font-size="18" fill="#12263A" font-weight="400">your source files,</text>
+<text x="52" y="138" font-size="18" fill="#12263A" font-weight="400">never modified</text>
+<rect x="375" y="32" width="260" height="140" rx="14" fill="#12263A"/>
+<text x="395" y="72" font-size="26" fill="#F6F3EC" font-weight="600">Ingestion</text>
+<text x="395" y="100" font-size="14" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">_provenance/manifest.json</text>
+<text x="395" y="130" font-size="17" fill="#B9C7D3" font-weight="400">every input and</text>
+<text x="395" y="154" font-size="17" fill="#B9C7D3" font-weight="400">output file hashed</text>
+<rect x="718" y="32" width="260" height="140" rx="14" fill="#12263A"/>
+<text x="738" y="72" font-size="26" fill="#F6F3EC" font-weight="600">Task</text>
+<text x="738" y="100" font-size="14" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">task_manifest.json</text>
+<text x="738" y="130" font-size="17" fill="#B9C7D3" font-weight="400">breakfast analysis</text>
+<text x="738" y="154" font-size="17" fill="#B9C7D3" font-weight="400">table</text>
+<rect x="1061" y="32" width="260" height="140" rx="14" fill="#12263A"/>
+<text x="1081" y="72" font-size="26" fill="#F6F3EC" font-weight="600">Experiment</text>
+<text x="1081" y="100" font-size="14" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">experiment_manifest.json</text>
+<text x="1081" y="130" font-size="17" fill="#B9C7D3" font-weight="400">reference models</text>
+<rect x="1404" y="32" width="260" height="140" rx="14" fill="#12263A"/>
+<text x="1424" y="72" font-size="26" fill="#F6F3EC" font-weight="600">Refinement</text>
+<text x="1424" y="100" font-size="14" fill="#8FD0C8" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">refinement_manifest.json</text>
+<text x="1424" y="130" font-size="17" fill="#B9C7D3" font-weight="400">also checks ingestion's</text>
+<text x="1424" y="154" font-size="17" fill="#B9C7D3" font-weight="400">attribute table</text>
+<path d="M298 102h57" stroke="#8E9AA5" stroke-width="2.5"/>
+<path d="M353 93l16 9-16 9z" fill="#8E9AA5"/>
+<text x="298" y="88" font-size="15" fill="#8E9AA5" font-weight="500">hashed</text>
+<path d="M641 102h57" stroke="#8E9AA5" stroke-width="2.5"/>
+<path d="M696 93l16 9-16 9z" fill="#8E9AA5"/>
+<text x="641" y="88" font-size="15" fill="#8E9AA5" font-weight="500">recorded</text>
+<path d="M984 102h57" stroke="#0F6B6B" stroke-width="5"/>
+<path d="M1039 93l16 9-16 9z" fill="#0F6B6B"/>
+<text x="984" y="88" font-size="15" fill="#0F6B6B" font-weight="700">checked</text>
+<path d="M1327 102h57" stroke="#0F6B6B" stroke-width="5"/>
+<path d="M1382 93l16 9-16 9z" fill="#0F6B6B"/>
+<text x="1327" y="88" font-size="15" fill="#0F6B6B" font-weight="700">checked</text>
+<path d="M505.0 172V236" stroke="#0F6B6B" stroke-width="3" fill="none"/>
+<path d="M162.0 236H1534.0" stroke="#0F6B6B" stroke-width="3" fill="none"/>
+<path d="M156.0 238v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M499.0 238v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M842.0 238v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<path d="M1528.0 238v14h-9l15 16 15-16h-9v-14z" fill="#0F6B6B"/>
+<rect x="32" y="272" width="260" height="140" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="52" y="312" font-size="26" fill="#12263A" font-weight="600">Agreement</text>
+<text x="52" y="340" font-size="14" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">agreement_manifest.json</text>
+<circle cx="63" cy="377" r="9.5" fill="none" stroke="#8E9AA5" stroke-width="2.5"/>
+<text x="82" y="383" font-size="18" fill="#4A5A68" font-weight="500">reads ingestion</text>
+<rect x="375" y="272" width="260" height="140" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="395" y="312" font-size="26" fill="#12263A" font-weight="600">Event groups</text>
+<text x="395" y="340" font-size="14" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">group_manifest.json</text>
+<circle cx="406" cy="377" r="9.5" fill="none" stroke="#8E9AA5" stroke-width="2.5"/>
+<text x="425" y="383" font-size="18" fill="#4A5A68" font-weight="500">reads ingestion</text>
+<rect x="718" y="272" width="260" height="140" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="738" y="312" font-size="26" fill="#12263A" font-weight="600">Profile</text>
+<text x="738" y="340" font-size="14" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">profile_manifest.json</text>
+<circle cx="749" cy="377" r="9.5" fill="none" stroke="#8E9AA5" stroke-width="2.5"/>
+<text x="768" y="383" font-size="18" fill="#4A5A68" font-weight="500">reads ingestion</text>
+<rect x="1061" y="272" width="260" height="140" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1081" y="312" font-size="26" fill="#12263A" font-weight="600">Readiness</text>
+<text x="1081" y="340" font-size="14" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">readiness_manifest.json</text>
+<circle cx="1092" cy="377" r="11" fill="#0F6B6B"/><path d="M1087 377l4 4 7-8" stroke="#F6F3EC" stroke-width="2.5" fill="none"/>
+<text x="1111" y="383" font-size="18" fill="#12263A" font-weight="500">checks profile</text>
+<rect x="1404" y="272" width="260" height="140" rx="14" fill="#FFFDF8" stroke="#0F6B6B" stroke-width="3"/>
+<text x="1424" y="312" font-size="26" fill="#12263A" font-weight="600">Run comparison</text>
+<text x="1424" y="340" font-size="14" fill="#0F6B6B" font-weight="500" font-family="'JetBrains Mono','Cascadia Mono',Consolas,Menlo,monospace">comparison_manifest.json</text>
+<circle cx="1435" cy="377" r="11" fill="#0F6B6B"/><path d="M1430 377l4 4 7-8" stroke="#F6F3EC" stroke-width="2.5" fill="none"/>
+<text x="1454" y="383" font-size="18" fill="#12263A" font-weight="500">checks both runs</text>
+<path d="M984 342h57" stroke="#0F6B6B" stroke-width="5"/>
+<path d="M1039 333l16 9-16 9z" fill="#0F6B6B"/>
+<text x="984" y="328" font-size="15" fill="#0F6B6B" font-weight="700">checked</text>
+<circle cx="43" cy="463" r="11" fill="#0F6B6B"/><path d="M38 463l4 4 7-8" stroke="#F6F3EC" stroke-width="2.5" fill="none"/>
+<text x="62" y="469" font-size="18" fill="#12263A" font-weight="500">checked: the step refuses to run if a hash does not match</text>
+<circle cx="771" cy="463" r="9.5" fill="none" stroke="#8E9AA5" stroke-width="2.5"/>
+<text x="790" y="469" font-size="18" fill="#4A5A68" font-weight="500">recorded: the hash is written down for later audit</text>
+</svg>
