@@ -565,3 +565,15 @@ def test_hba1c_stored_in_the_unit_it_was_measured_without_conversion(tmp_path):
         assert not any(r.operation == "unit_conversion" for r in res.transform_log.records)
         out[unit] = att
     assert set(out) == {"%", "mmol/mol"}
+
+
+def test_ingestion_refuses_a_draft_and_names_its_open_questions(tmp_path):
+    """A draft from `pghd-ready new-source` never produces data; the report says why."""
+    root = syn.write_wide_source(tmp_path / "raw")
+    draft = syn.write_config(tmp_path / "draft.yaml", {"draft": {
+        "open_questions": {"timezone": "Which timezone are these times in?"}, "answers": {"source_name": "syn"}}})
+    out = tmp_path / "out"
+    with pytest.raises(ConfigError, match="draft with 1 open question.*Which timezone"):
+        ingest_and_write(draft, syn.concepts(), root, out, base_dir=tmp_path, record_git=False)
+    assert "Which timezone" in (out / "ingestion_report.md").read_text(encoding="utf-8")
+    assert not (out / "observations.parquet").exists()

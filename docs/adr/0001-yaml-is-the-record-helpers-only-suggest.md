@@ -14,4 +14,4 @@ The wizard fills in plain file facts (paths, delimiter, header row, column names
 
 - Analysts can save a **Draft** with unanswered questions; ingestion refuses a draft.
 - A column with no matching concept is either skipped (and recorded as skipped) or given a **Study concept** in a study-specific registry file. Concepts move into the shared registries only through a deliberate change.
-- The wizard creates new configurations only. It never overwrites existing files such as the CGMacros configuration.
+- The wizard creates new configurations only. It never overwrites existing files such as the CGMacros configuration, except the draft being resumed.

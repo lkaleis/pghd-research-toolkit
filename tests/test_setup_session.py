@@ -7,7 +7,7 @@ import yaml
 
 from pghd_ready import cli
 from pghd_ready.core.concepts import ConceptRegistry
-from pghd_ready.core.config import SourceConfig
+from pghd_ready.core.config import ConfigError, SourceConfig
 from pghd_ready.core.ingest import ingest_source
 from pghd_ready.core.setup_session import AnswerError, SetupError, SetupSession
 
@@ -38,6 +38,9 @@ def source_file(tmp_path):
 NEUTRAL = {"date_shifted": "no", "sampling_origin": "unknown", "required": "no", "table_kind": "readings"}
 
 
+OPEN = object()  # scripted answer: leave the question open
+
+
 def run(session, answers):
     """Answer every question: a scripted answer by question id, else accept the suggestion (Enter), else a
     neutral answer to always-asked questions, else leave an optional detail out (Enter)."""
@@ -46,7 +49,11 @@ def run(session, answers):
         q = session.question
         asked.append(q)
         default = "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], "")
-        session.answer(answers.get(q.key, answers.get(q.id, default)))
+        answer = answers.get(q.key, answers.get(q.id, default))
+        if answer is OPEN:
+            session.leave_open()
+        else:
+            session.answer(answer)
     return asked
 
 
@@ -191,6 +198,127 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
         session.to_yaml()
 
 
+# ---------------------------------------------------------------------------- drafts
+def test_a_question_left_open_makes_a_draft_that_is_refused(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    asked = [q.id for q in run(session, {**BASIC, "timezone": OPEN})]
+    assert "timezone" in asked and "map_column:HR" in asked  # the rest is still asked
+    with pytest.raises(AnswerError, match="1 open question.*Which timezone"):
+        session.to_yaml()
+    draft = yaml.safe_load(session.to_draft_yaml())
+    assert draft["draft"]["open_questions"] == {"timezone": "Which timezone are these times in?"}
+    assert draft["draft"]["answers"]["map_column:HR"] == "heart_rate"
+    assert "timezone" not in draft["draft"]["answers"]
+    with pytest.raises(ConfigError, match="draft with 1 open question.*Which timezone"):
+        SourceConfig.from_mapping(draft)
+
+
+def test_a_draft_contains_no_sample_values(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": OPEN})
+    text = session.to_draft_yaml()
+    for value in ("72", "101", "08:05", "2024-03-01"):
+        assert value not in text
+
+
+def test_a_draft_can_be_saved_at_any_point(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    for _ in range(3):  # name, header line, participant ID
+        session.answer("")
+    draft = yaml.safe_load(session.to_draft_yaml())["draft"]
+    assert draft["open_questions"] == {"table_kind": session.question.prompt}
+    assert draft["answers"] == {"source_name": "readings", "header_row": "1", "participant_id_column": "participant"}
+
+
+def test_questions_that_depend_on_an_open_question_are_not_asked(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    asked = [q.id for q in run(session, {**BASIC, "timezone": "Europe/Berlin", "timezone_documented": OPEN,
+                                         "map_column:HR": OPEN})]
+    assert "timezone_evidence" not in asked and "timezone_rationale" not in asked
+    assert "unit:HR" not in asked and "unit:Glucose" in asked
+    assert list(yaml.safe_load(session.to_draft_yaml())["draft"]["open_questions"]) == [
+        "timezone_documented", "map_column:HR"]
+
+
+def _save_draft(tmp_path, session, name="draft.yaml"):
+    path = tmp_path / name
+    path.write_text(session.to_draft_yaml(), encoding="utf-8")
+    return path
+
+
+def test_a_resumed_draft_keeps_earlier_answers_and_asks_only_the_open_questions(tmp_path, source_file, concepts):
+    finished = SetupSession.start(source_file, concepts)
+    run(finished, BASIC)
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": OPEN})
+    resumed = SetupSession.resume(source_file, concepts, _save_draft(tmp_path, session))
+    assert [q.id for q in run(resumed, {"timezone": "local"})] == ["timezone"]
+    assert resumed.to_mapping() == finished.to_mapping()
+
+
+def test_a_resumed_draft_keeps_a_skipped_column_skipped(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "map_column:HR": "skip", "timezone": OPEN})
+    resumed = SetupSession.resume(source_file, concepts, _save_draft(tmp_path, session))
+    run(resumed, {"timezone": "local"})
+    assert [o["concept"] for o in resumed.to_mapping()["tables"][0]["observations"]] == ["glucose_interstitial"]
+
+
+def test_an_earlier_answer_that_no_longer_fits_is_asked_again(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": OPEN})
+    path = _save_draft(tmp_path, session)
+    draft = yaml.safe_load(path.read_text(encoding="utf-8"))
+    draft["draft"]["answers"]["timestamp_format"] = "%d.%m.%Y %H:%M"  # e.g. edited by hand
+    path.write_text(yaml.safe_dump(draft), encoding="utf-8")
+    resumed = SetupSession.resume(source_file, concepts, path)
+    assert resumed.question.id == "timestamp_format"
+    assert "None of the sample values" in resumed.resume_notes["timestamp_format"]
+
+
+def test_answers_added_to_a_draft_by_hand_are_used(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": OPEN})
+    path = _save_draft(tmp_path, session)
+    text = path.read_text(encoding="utf-8").replace("  answers:\n", "  answers:\n    timezone: local\n")
+    path.write_text(text.replace("header_row: '1'", "header_row: 1").replace("date_shifted: 'no'", "date_shifted: no"),
+                    encoding="utf-8")
+    resumed = SetupSession.resume(source_file, concepts, path)
+    assert resumed.question is None
+    assert resumed.to_mapping()["temporal"]["date_shifted"] is False
+
+
+def test_a_column_or_table_left_open_may_still_be_used(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "map_column:HR": OPEN, "map_column:Glucose": "skip"})  # HR may still be mapped
+    assert session.left_open == ["map_column:HR"]
+    folder = SetupSession.start(_study(tmp_path), concepts)
+    run(folder, {**STUDY, "1/include": OPEN, "2/include": "no", "3/include": "no"})
+    assert folder.left_open == ["1/include"]
+
+
+def test_columns_are_not_asked_while_the_kind_of_file_is_open(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    asked = [q.id for q in run(session, {**BASIC, "table_kind": OPEN})]
+    assert asked[-1] == "table_kind" and session.question is None
+
+
+def test_saving_straight_after_resuming_keeps_every_earlier_answer(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": OPEN})
+    resumed = SetupSession.resume(source_file, concepts, _save_draft(tmp_path, session))
+    assert resumed.to_draft_mapping()["draft"]["answers"] == session.answers
+
+
+def test_only_a_draft_can_be_resumed(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, BASIC)
+    config = tmp_path / "config.yaml"
+    config.write_text(session.to_yaml(), encoding="utf-8")
+    with pytest.raises(SetupError, match="not a draft"):
+        SetupSession.resume(source_file, concepts, config)
+
+
 # ---------------------------------------------------------------------------- the new-source command
 ANSWERS = ["", "", "", "", "", "", "local", "no", "", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
 
@@ -230,6 +358,51 @@ def test_command_explains_a_refused_answer_and_asks_again(tmp_path, source_file,
     lines = ["Bad Name"] + ANSWERS + [""]
     assert _new_source(monkeypatch, lines, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     assert "must start with a lowercase letter" in capsys.readouterr().out
+
+
+def test_command_saves_a_draft_and_resumes_it_into_a_configuration(tmp_path, source_file, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    concept_args = ["--concepts", *map(str, syn.CONCEPT_FILES)]
+    lines = [*ANSWERS[:6], "later", *ANSWERS[7:], ""]  # leave the timezone open; save where suggested
+    assert _new_source(monkeypatch, lines, str(source_file), *concept_args) == 0
+    saved = tmp_path / "configs" / "sources" / "readings.yaml"
+    assert "Which timezone are these times in?" in yaml.safe_load(saved.read_text())["draft"]["open_questions"].values()
+    out = capsys.readouterr().out
+    assert "1 open question" in out and "--resume" in out
+    # ingesting the draft fails and names the open question
+    ingest = ["ingest", "--source", str(saved), *concept_args, "--data-root", str(source_file.parent),
+              "--out", str(tmp_path / "out")]
+    assert cli.main(ingest) == 1
+    assert "Which timezone" in capsys.readouterr().err
+    # resuming asks only the open question; the finished configuration replaces the draft
+    assert _new_source(monkeypatch, ["local", ""], str(source_file), *concept_args, "--resume", str(saved)) == 0
+    assert capsys.readouterr().out.count("> ") == 2  # the timezone and where to save
+    assert "draft" not in yaml.safe_load(saved.read_text())
+    assert cli.main([*ingest[:-1], str(tmp_path / "out2")]) == 0
+
+
+def test_command_saves_a_draft_when_asked_to_stop(tmp_path, source_file, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert _new_source(monkeypatch, ["", "", "save", "draft.yaml"], str(source_file),
+                       "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
+    draft = yaml.safe_load((tmp_path / "draft.yaml").read_text())["draft"]
+    assert draft["answers"] == {"source_name": "readings", "header_row": "1"}
+    assert list(draft["open_questions"]) == ["participant_id_column"]
+
+
+def test_resuming_never_overwrites_another_existing_file(tmp_path, source_file, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    concept_args = ["--concepts", *map(str, syn.CONCEPT_FILES)]
+    assert _new_source(monkeypatch, ["", "", "save", "draft.yaml"], str(source_file), *concept_args) == 0
+    existing = tmp_path / "keep.yaml"
+    existing.write_text("original\n", encoding="utf-8")
+    resume = [str(source_file), *concept_args, "--resume", "draft.yaml"]
+    assert _new_source(monkeypatch, ANSWERS[2:], *resume, "--out", str(existing)) == 1
+    assert "already exists" in capsys.readouterr().err
+    assert _new_source(monkeypatch, [*ANSWERS[2:], str(existing), "new.yaml"], *resume) == 0
+    assert existing.read_text(encoding="utf-8") == "original\n"
+    assert "already exists" in capsys.readouterr().out
+    assert "tables" in yaml.safe_load((tmp_path / "new.yaml").read_text())
 
 
 def test_command_saves_nothing_when_input_ends_early(tmp_path, source_file, monkeypatch, capsys):

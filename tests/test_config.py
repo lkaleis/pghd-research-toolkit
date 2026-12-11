@@ -60,6 +60,14 @@ def test_invalid_configs_are_rejected(mutate, match):
         SourceConfig.from_mapping(cfg)
 
 
+def test_a_draft_is_refused_and_its_open_questions_are_named():
+    draft = {"draft": {"open_questions": {"timezone": "Which timezone are these times in?",
+                                          "date_shifted": "Were the dates in this source shifted?"},
+                       "answers": {"source_name": "my_study"}}}
+    with pytest.raises(ConfigError, match=r"draft.*2 open questions.*Which timezone.*Were the dates"):
+        SourceConfig.from_mapping(draft)
+
+
 def test_undefined_assumption_is_rejected(tmp_path):
     from pghd_ready.core.ingest import ingest_source
 

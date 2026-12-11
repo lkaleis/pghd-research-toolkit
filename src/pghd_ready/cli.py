@@ -4,7 +4,7 @@
                       --concepts configs/concepts/shared.yaml configs/conditions/<condition>.yaml \
                       --data-root data/raw/<source> --out data/processed/<source>
 
-    pghd-ready new-source data/raw/<source>/<file>.csv [--concepts <registry YAML files>]
+    pghd-ready new-source data/raw/<source>/<file>.csv [--concepts <registry YAML files>] [--resume <draft>]
 
     pghd-ready profile --m1 data/processed/<source> --out data/processed/<source>/quality \
                        [--expected-interval STREAM=SECONDS ...] [--gap-factor 1.5]
@@ -20,8 +20,10 @@ The ``ingest`` command writes an ``ingestion_report.md`` to ``--out`` even when 
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 import sys
+import tempfile
 from pathlib import Path
 
 from .core.ingest import ingest_and_write
@@ -67,8 +69,13 @@ def _agree(args: argparse.Namespace) -> int:
     return 0
 
 
-def _ask(question) -> str:
+LATER, SAVE = "later", "save"  # typed at any question: leave it open; save a draft and stop
+
+
+def _ask(question, note: str | None = None) -> str:
     print()
+    if note:
+        print(f"  {note}")
     print(question.prompt)
     print(f"  {question.help}")
     if question.samples:
@@ -88,15 +95,21 @@ def _ask(question) -> str:
 
 def _new_source(args: argparse.Namespace) -> int:
     from .core.concepts import ConceptRegistry
-    from .core.setup_session import AnswerError, SetupError, SetupSession
+    from .core.setup_session import AnswerError, SetupError, SetupSession, snake
 
-    if args.out is not None and args.out.exists():
+    def may_write(path: Path) -> bool:
+        """Only the draft being resumed may be replaced; any other existing file is never overwritten."""
+        return not path.exists() or (args.resume is not None and path.resolve() == args.resume.resolve())
+
+    if args.out is not None and not may_write(args.out):
         print(f"new-source FAILED: {args.out} already exists; it is never overwritten.", file=sys.stderr)
         return 1
     try:
         if args.concepts is None:
             args.concepts = _default_concept_files()
-        session = SetupSession.start(args.path, ConceptRegistry.from_yaml_files(args.concepts))
+        concepts = ConceptRegistry.from_yaml_files(args.concepts)
+        session = (SetupSession.resume(args.path, concepts, args.resume) if args.resume is not None
+                   else SetupSession.start(args.path, concepts))
     except SetupError as exc:
         print(f"new-source FAILED: {exc}", file=sys.stderr)
         return 1
@@ -104,42 +117,75 @@ def _new_source(args: argparse.Namespace) -> int:
         print(f"new-source FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     print(f"Setting up a source configuration for {args.path}.")
+    if args.resume is not None:
+        print(f"Resuming the draft {args.resume}: {len(session.answers)} earlier answers are kept.")
     print(f"Concepts are taken from: {', '.join(map(str, args.concepts))}")
     print("Sample values are shown on screen to help you; the saved file contains only column names and answers.")
+    print(f"Type '{LATER}' to leave a question open for now, or '{SAVE}' to save a draft and stop.")
     try:
         while session.question is not None:
+            question = session.question
+            typed = _ask(question, session.take_resume_note(question.key))
+            if typed.strip() == SAVE:
+                break
             try:
-                session.answer(_ask(session.question))
+                if typed.strip() == LATER:
+                    session.leave_open()
+                else:
+                    session.answer(typed)
             except AnswerError as exc:
                 print(f"  Not accepted: {exc}")
+        draft = bool(session.open_questions())
+        if draft:
+            listed = "\n".join(f"  - {prompt}" for prompt in session.open_questions().values())
+            print(f"\n{len(session.open_questions())} open question(s); they are saved in a draft:\n{listed}")
         out = args.out
         while out is None:
-            default = Path("configs") / "sources" / f"{session.answers['source_name']}.yaml"
-            print(f"\nWhere should the configuration be saved?\n  Suggested: {default}  (press Enter to accept)")
+            name = session.answers.get("source_name") or snake(session.name)
+            default = args.resume or Path("configs") / "sources" / f"{name}.yaml"
+            print(f"\nWhere should the {'draft' if draft else 'configuration'} be saved?\n"
+                  f"  Suggested: {default}  (press Enter to accept)")
             candidate = Path(input("> ").strip() or default)
-            if candidate.exists():
+            if not may_write(candidate):
                 print(f"  Not accepted: {candidate} already exists; it is never overwritten.")
             else:
                 out = candidate
     except (EOFError, KeyboardInterrupt):
         print("\nnew-source stopped before the end. Nothing was saved.", file=sys.stderr)
         return 1
-    text = session.to_yaml()
+    text = session.to_draft_yaml() if draft else session.to_yaml()
     try:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        with out.open("x", encoding="utf-8") as fh:  # "x": fail rather than overwrite
-            fh.write(text)
+        _write_new(out, text, replace=args.resume is not None and out.resolve() == args.resume.resolve())
     except OSError as exc:
-        print(f"new-source FAILED: could not save {out}: {exc}. Your answers were not saved; the configuration "
-              "is printed below so it is not lost.", file=sys.stderr)
+        print(f"new-source FAILED: could not save {out}: {exc}. Your answers were not saved; the "
+              f"{'draft' if draft else 'configuration'} is printed below so it is not lost.", file=sys.stderr)
         print(text)
         return 1
     q = shlex.quote
+    concept_args = " ".join(q(str(c)) for c in args.concepts)
+    if draft:
+        print(f"\nSaved a draft: {out}")
+        print("It cannot be ingested yet. Once you know the answers, continue with:")
+        print(f"  pghd-ready new-source {q(str(args.path))} --concepts {concept_args} --resume {q(str(out))}")
+        return 0
     print(f"\nSaved: {out}")
     print("Review the file, then ingest with:")
-    print(f"  pghd-ready ingest --source {q(str(out))} --concepts {' '.join(q(str(c)) for c in args.concepts)} "
+    print(f"  pghd-ready ingest --source {q(str(out))} --concepts {concept_args} "
           f"--data-root {q(str(args.path if args.path.is_dir() else args.path.parent))} --out <output directory>")
     return 0
+
+
+def _write_new(path: Path, text: str, replace: bool) -> None:
+    """Create ``path``; with ``replace`` (only for the draft being resumed), swap the new text in whole."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not replace:
+        with path.open("x", encoding="utf-8") as fh:  # "x": fail rather than overwrite
+            fh.write(text)
+        return
+    fd, partial = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".partial")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(partial, path)
 
 
 def _inspect(args: argparse.Namespace) -> int:
@@ -269,7 +315,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--concepts", type=Path, nargs="+",
                    help="concept registry YAML files to map columns to (as for ingest); default: "
                         "configs/concepts/shared.yaml plus all configs/conditions/*.yaml")
-    p.add_argument("--out", type=Path, help="where to save the configuration; never overwritten (default: asked)")
+    p.add_argument("--out", type=Path, help="where to save the configuration or draft; never overwritten, except "
+                                             "the draft being resumed (default: asked)")
+    p.add_argument("--resume", type=Path, help="a draft saved earlier: keep its answers and ask only the open questions")
     p.set_defaults(func=_new_source)
     p = sub.add_parser("profile", help="Descriptive data-quality profile of a finished ingestion run.")
     p.add_argument("--m1", required=True, type=Path, help="Ingestion output directory (e.g. data/processed/<source>)")
