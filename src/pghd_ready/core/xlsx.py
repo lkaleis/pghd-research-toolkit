@@ -39,8 +39,10 @@ def _text(cell) -> str | None:
     return str(value)
 
 
-def read_worksheet(path: Path, spec: ReadSpec, dedupe_header: Callable) -> dict:
-    """Return canonical records and explicit rejected-cell audit details for one worksheet selection."""
+def read_worksheet(path: Path, spec: ReadSpec, dedupe_header: Callable, max_rows: int | None = None) -> dict:
+    """Return canonical records and explicit rejected-cell audit details for one worksheet selection.
+
+    ``max_rows`` stops after that many non-blank data rows."""
     if path.suffix.lower() != ".xlsx":
         raise XlsxError("read.format: xlsx requires an .xlsx workbook; legacy .xls and .xlsm are not supported.")
     try:
@@ -77,11 +79,15 @@ def read_worksheet(path: Path, spec: ReadSpec, dedupe_header: Callable) -> dict:
                                 "merged values are not filled automatically.")
         records, row_numbers, rejected, overlong = [], [], [], []
         blank = n_records = 0
+        last_row_read = None  # set when max_rows stops the reading early
         types = Counter()
         for cells in ws.iter_rows(min_row=spec.header_row + 1):
             if all(cell.value is None for cell in cells):
                 blank += 1
                 continue
+            if max_rows is not None and n_records == max_rows:
+                last_row_read = cells[0].row - 1
+                break
             n_records += 1
             row = cells[0].row
             values = [_text(cell) for cell in cells]
@@ -122,7 +128,8 @@ def read_worksheet(path: Path, spec: ReadSpec, dedupe_header: Callable) -> dict:
             "number_format_policy": "display formatting ignored; stored text identifiers preserved",
             "worksheet_rows": ws.max_row,
         }
-        return {"names": names, "records": records, "lines": row_numbers, "n_lines": ws.max_row,
+        return {"names": names, "records": records, "lines": row_numbers,
+                "n_lines": ws.max_row if last_row_read is None else last_row_read,
                 "n_records": n_records, "blank": blank, "overlong": overlong, "rejected": rejected,
                 "metadata": metadata}
     finally:

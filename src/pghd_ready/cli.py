@@ -139,6 +139,8 @@ def _new_source(args: argparse.Namespace) -> int:
         if draft:
             listed = "\n".join(f"  - {prompt}" for prompt in session.open_questions().values())
             print(f"\n{len(session.open_questions())} open question(s); they are saved in a draft:\n{listed}")
+        else:
+            _offer_trial_run(session)
         out = args.out
         while out is None:
             name = session.answers.get("source_name") or snake(session.name)
@@ -173,6 +175,21 @@ def _new_source(args: argparse.Namespace) -> int:
     print(f"  pghd-ready ingest --source {q(str(out))} --concepts {concept_args} "
           f"--data-root {q(str(args.path if args.path.is_dir() else args.path.parent))} --out <output directory>")
     return 0
+
+
+def _offer_trial_run(session) -> None:
+    """Ask whether to try the finished configuration on the first rows of each file, and show what it found."""
+    from .core.setup_session import TRIAL_ROWS
+
+    while True:
+        print(f"\nEvery question is answered. Run a trial run on the first {TRIAL_ROWS} rows of each file? "
+              "It saves nothing. (yes/no)\n  Suggested: yes  (press Enter to accept)")
+        typed = input("> ").strip() or "yes"
+        if typed in ("yes", "no"):
+            break
+        print("  Not accepted: Please answer yes or no.")
+    if typed == "yes":
+        print(session.trial_run().text())
 
 
 def _write_new(path: Path, text: str, replace: bool) -> None:

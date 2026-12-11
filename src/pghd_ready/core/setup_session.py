@@ -32,6 +32,7 @@ from .units import is_known_unit
 from .source_inspection import MAX_PREVIEW_ROWS, InspectionError, inspect_source
 
 SAMPLE_ROWS = 20
+TRIAL_ROWS = 300  # data rows of each file read by a trial run
 SHOWN_SAMPLES = 3
 HEADER_SEARCH_ROWS = 30  # lines read from the top of a file to find the line with the column names
 SOURCE_SUFFIXES = (".csv", ".xlsx")
@@ -552,6 +553,31 @@ class SetupSession:
                   "# Review every value before use; it contains column names, type labels and your answers only.\n")
         return header + yaml.safe_dump(self.to_mapping(), sort_keys=False, allow_unicode=True)
 
+    # ----------------------------------------------------------------- trial run
+    def trial_run(self, row_limit: int = TRIAL_ROWS) -> "TrialRun":
+        """Ingest the first ``row_limit`` data rows of each file with the finished configuration, in memory only:
+        nothing is written. A problem that stops ingestion is reported in the result, not raised."""
+        from .config import ConfigError, SourceConfig
+        from .ingest import IngestError, ingest_source
+        from .report import REASON_TEXT
+
+        mapping = self.to_mapping()
+        try:
+            result = ingest_source(SourceConfig.from_mapping(mapping), self.root, self.concepts, max_rows=row_limit)
+        except (ConfigError, IngestError) as exc:  # explained in plain language by ingestion
+            return TrialRun(row_limit, problem=str(exc))
+        except Exception as exc:  # unexpected: shown with its kind, and the wizard keeps running
+            return TrialRun(row_limit, problem=f"{type(exc).__name__}: {exc}")
+        obs, ev, att = result.observations, result.events, result.participant_attributes
+        participants = set(obs["participant_id"]) | set(ev["participant_id"]) | set(att["participant_id"])
+        rejected: dict[str, int] = {}
+        for code, n in result.rejected_records.groupby("reason").size().items():
+            text = REASON_TEXT.get(code, code)
+            rejected[text] = rejected.get(text, 0) + int(n)
+        return TrialRun(row_limit, files=len(result.input_files), readings=len(obs), events=len(ev),
+                        participants=len(participants), participant_facts=len(att),
+                        rejected=dict(sorted(rejected.items(), key=lambda item: -item[1])))
+
     # ----------------------------------------------------------------- drafts
     def open_questions(self) -> dict[str, str]:
         """Prompts of the questions left open, and of the current question if the session stops here."""
@@ -592,6 +618,36 @@ def _draft_answers(path: Path) -> dict[str, str]:
 
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
+@dataclass
+class TrialRun:
+    """What a trial run found: counts only, never values."""
+
+    row_limit: int  # at most this many data rows were read from each file
+    files: int = 0
+    readings: int = 0
+    events: int = 0
+    participants: int = 0
+    participant_facts: int = 0
+    rejected: dict[str, int] = field(default_factory=dict)  # plain-language reason -> number of rows
+    problem: str | None = None  # why ingestion stopped, if it did
+
+    def text(self) -> str:
+        """A short summary for the analyst."""
+        if self.problem:
+            return f"The trial run stopped: {self.problem}"
+        lines = [f"Trial run on the first {self.row_limit} rows of {_count(self.files, 'file')} (nothing was saved; "
+                 "later rows are not checked):",
+                 f"  {_count(self.readings, 'reading')}, {_count(self.events, 'event')}, "
+                 f"{_count(self.participant_facts, 'participant fact')}, from {_count(self.participants, 'participant')}."]
+        if not self.rejected:
+            lines.append("  No rows were rejected.")
+        else:
+            total = sum(self.rejected.values())
+            lines.append(f"  {_count(total, 'row')} {'was' if total == 1 else 'were'} rejected:")
+            lines += [f"    {_count(n, 'row')}: {why}" for why, n in self.rejected.items()]
+        return "\n".join(lines)
 
 
 @dataclass
