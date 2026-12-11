@@ -82,7 +82,8 @@ def _ask(question) -> str:
     elif question.suggestion is not None:
         print(f"  Suggested: {question.suggestion}  (press Enter to accept, or type a correction)")
     if question.suggestion is not None and question.suggestion_detail:
-        print(f"    {question.suggestion_detail}")
+        for line in question.suggestion_detail.splitlines():  # e.g. the first lines of a file
+            print(f"    {line}")
     return input("> ")
 
 
@@ -263,8 +264,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--encoding", default="utf-8-sig", help="CSV text encoding (default: utf-8-sig)")
     p.add_argument("--json", action="store_true", help="emit the inspection report as JSON")
     p.set_defaults(func=_inspect)
-    p = sub.add_parser("new-source", help="Create a source configuration for a local CSV file or folder, one question at a time.")
-    p.add_argument("path", type=Path, help="local CSV file, or a folder of CSV files")
+    p = sub.add_parser("new-source", help="Create a source configuration for a local CSV or Excel file, or a folder of them, "
+                       "one question at a time.")
+    p.add_argument("path", type=Path, help="local CSV or Excel (.xlsx) file, or a folder of such files")
     p.add_argument("--concepts", type=Path, nargs="+",
                    help="concept registry YAML files to map columns to (as for ingest); default: "
                         "configs/concepts/shared.yaml plus all configs/conditions/*.yaml")
