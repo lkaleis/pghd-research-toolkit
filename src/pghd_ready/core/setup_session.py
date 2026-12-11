@@ -1,8 +1,8 @@
 """Setup session: the screen-independent logic behind ``pghd-ready new-source``.
 
-A session asks one question at a time about a local CSV file, or a folder of CSV files, and renders the answers
-as an ordinary source configuration (YAML), which stays the single source of truth. A folder becomes one table
-per file layout: files whose paths differ only in numbers (e.g. one file per participant) form one table.
+A session asks one question at a time about a local CSV or Excel (.xlsx) file, or a folder of them, and
+renders the answers as an ordinary source configuration (YAML), which stays the single source of truth. A folder
+becomes one table per file layout: files whose paths differ only in numbers (e.g. one file per participant) form one table.
 Questions fall into three groups:
 
 * file facts, read from the file and shown;
@@ -33,6 +33,10 @@ from .source_inspection import InspectionError, inspect_source
 
 SAMPLE_ROWS = 20
 SHOWN_SAMPLES = 3
+HEADER_SEARCH_ROWS = 30  # lines read from the top of a file to find the line with the column names
+SOURCE_SUFFIXES = (".csv", ".xlsx")
+EXCEL_MISSING = ("Excel support is not installed. Install it in the toolkit's environment with: "
+                 "python -m pip install -e '.[excel]'")
 _OFFSET_RE = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$")
 _SOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _ID_WORDS = ("participant", "subject", "patient", "user", "person", "pid", "id")
@@ -75,6 +79,10 @@ class SetupError(ValueError):
     """The source cannot be set up with the wizard; the message tells the analyst why, in plain language."""
 
 
+class HeaderError(SetupError):
+    """The columns cannot be read at the chosen header line; another line may work."""
+
+
 @dataclass(frozen=True)
 class Question:
     """One question for the analyst. ``samples`` are for display only and never saved.
@@ -107,6 +115,11 @@ class FileGroup:
     samples: dict[str, list[str]] = field(default_factory=dict)  # display only; never saved
     coverage: dict[str, int] = field(default_factory=dict)  # number of files that contain each column
     problem: str | None = None  # why the wizard cannot set this file up; it is then left out
+    format: str = "csv"  # csv or xlsx
+    sheets: list[tuple[str, str]] = field(default_factory=list)  # worksheet names and states, xlsx only
+    header_row: int = 1  # the line that looks like the column names (csv); see _find_header
+    first_lines: list[str] = field(default_factory=list)  # display only; never saved
+    header_problem: str | None = None  # why the columns cannot be read at header_row; the analyst picks another
 
     @property
     def pattern(self) -> str:
@@ -118,9 +131,79 @@ class FileGroup:
                        for i, p in enumerate(parts[0]))
 
 
-def _inspect(root: Path, rel: str, sample_rows: int) -> tuple[list[str], dict[str, list[str]]]:
-    """Columns and sample values of one CSV file; refuses headers the wizard cannot map."""
-    report = inspect_source(root / rel, preview_rows=sample_rows, scan_rows=sample_rows)
+def _sample_text(cell: dict[str, Any]) -> str:
+    """A cell as ingestion will see it as text, e.g. an Excel date and time as 2024-03-01 08:00:00."""
+    if cell["type"] == "datetime":
+        return str(cell["value"]).replace("T", " ", 1)
+    if cell["type"] == "boolean":
+        return "TRUE" if cell["value"] else "FALSE"
+    return str(cell["value"])
+
+
+def _find_header(root: Path, rel: str, sheet: str | None = None) -> tuple[int, list[str]]:
+    """The line that looks like the column names, and the first lines of the file for display.
+
+    Lines before the header (export notes, a title) are usually narrower than the line after them, so the
+    suggestion is the first line at least as wide as the next one. Lines the CSV reader cannot parse at all
+    are skipped. In a CSV every field counts towards the width, so an unnamed column does not make the
+    header narrower; a worksheet row ends at its last filled cell.
+    """
+    for first in range(1, HEADER_SEARCH_ROWS + 1):
+        try:
+            report = inspect_source(root / rel, sheet=sheet, header_row=first, preview_rows=HEADER_SEARCH_ROWS,
+                                    scan_rows=HEADER_SEARCH_ROWS)
+            break
+        except InspectionError:
+            continue
+    else:
+        return 1, []
+    rows = [(report["header"]["source_row"], report["header"]["columns"])] if report["header"] else []
+    rows += [(r["source_row"], r["cells"]) for r in report["preview"]]
+    rows = [(row, cells if sheet is None else
+             cells[:max((c["column"] for c in cells if c["value"] not in (None, "")), default=0)])
+            for row, cells in rows]
+    filled = [i for i, (_, cells) in enumerate(rows) if any(c["value"] not in (None, "") for c in cells)]
+    if not filled:
+        return first, []
+    at = next(i for n, i in enumerate(filled)
+              if n + 1 == len(filled) or len(rows[i][1]) >= len(rows[filled[n + 1]][1]))
+    shown = [f"{_row_word(sheet)} {row}: "
+             + ", ".join(_sample_text(c) if c["value"] is not None else "" for c in cells)[:100]
+             for row, cells in rows[max(0, at - 4):at + 2]]
+    return rows[at][0], shown
+
+
+def _row_word(sheet: str | None) -> str:
+    return "line" if sheet is None else "row"
+
+
+def _sheets(root: Path, rel: str) -> list[tuple[str, str]]:
+    """Worksheet names and states (visible, hidden) of a workbook."""
+    try:
+        import openpyxl  # noqa: F401  (optional dependency)
+    except ImportError as exc:
+        raise SetupError(f"{rel}: {EXCEL_MISSING}") from exc
+    try:
+        report = inspect_source(root / rel)
+    except InspectionError as exc:
+        raise SetupError(f"{rel}: {exc}") from exc
+    except Exception as exc:  # a damaged or fake workbook: the reader raises many kinds of errors
+        raise SetupError(f"{rel}: the workbook could not be opened ({type(exc).__name__}).") from exc
+    return [(sheet["name"], sheet["state"]) for sheet in report["sheets"]]
+
+
+def _read_file(root: Path, rel: str, sample_rows: int, sheet: str | None = None,
+               header_row: int = 1) -> tuple[list[str], dict[str, list[str]]]:
+    """Columns and sample values of one file; refuses headers the wizard cannot map."""
+    try:
+        report = inspect_source(root / rel, sheet=sheet, header_row=header_row, preview_rows=sample_rows,
+                                scan_rows=sample_rows)
+    except InspectionError as exc:
+        raise (HeaderError if "header" in str(exc) else SetupError)(f"{rel}: {exc}") from exc
+    except Exception as exc:  # a damaged worksheet: the Excel reader raises many kinds of errors
+        if sheet is None:
+            raise
+        raise SetupError(f"{rel}: the worksheet could not be read ({type(exc).__name__}).") from exc
     problems = {i["code"]: i for i in report["issues"]}
     for code, message in (
         ("blank_header", "some columns have no name"),
@@ -129,23 +212,25 @@ def _inspect(root: Path, rel: str, sample_rows: int) -> tuple[list[str], dict[st
         ("nontext_header", "some column names are not text"),
     ):
         if code in problems:
-            raise SetupError(f"{rel}: {message} ({', '.join(problems[code].get('coordinates') or [])}). "
-                             "Write this configuration by hand, or fix the header first.")
+            raise HeaderError(f"{rel}: {message} ({', '.join(problems[code].get('coordinates') or [])}).")
     columns = [c["value"] for c in report["header"]["columns"]]
     samples: dict[str, list[str]] = {c: [] for c in columns}
     for record in report["preview"]:
         for cell in record["cells"]:
             if cell["column"] <= len(columns) and cell["value"] not in (None, ""):
-                samples[columns[cell["column"] - 1]].append(str(cell["value"]))
+                samples[columns[cell["column"] - 1]].append(_sample_text(cell))
     return columns, samples
 
 
 def _group(root: Path, files: list[str], sample_rows: int,
-           read: dict[str, tuple[list[str], dict[str, list[str]]]] | None = None) -> FileGroup:
-    group = FileGroup(files)
+           read: dict[str, tuple[list[str], dict[str, list[str]]]] | None = None,
+           sheet: str | None = None, header_row: int = 1) -> FileGroup:
+    """The columns of files that share a layout; ``read`` holds files already read with these settings."""
+    group = FileGroup(files, format="xlsx" if sheet else "csv", header_row=header_row)
     first_spelling: dict[str, str] = {}  # columns are matched as ingestion matches them: ignoring spacing and case
     for rel in files:
-        columns, samples = read[rel] if read and rel in read else _inspect(root, rel, sample_rows)
+        columns, samples = (read[rel] if read and rel in read
+                            else _read_file(root, rel, sample_rows, sheet=sheet, header_row=header_row))
         for col in columns:
             name = first_spelling.setdefault(normalize_header(col), col)
             if name not in group.coverage:
@@ -202,12 +287,42 @@ def _parse(values: list[str], fmt: str) -> pd.Series:
         raise AnswerError(f"'{fmt}' is not a valid date and time format ({exc}).") from exc
 
 
+def _name_pattern(rel: str) -> str:
+    """A path with its numbers blanked out: files with the same pattern usually share a layout."""
+    return re.sub(r"\d+", "#", rel)
+
+
+def _layout(root: Path, files: list[str], sample_rows: int) -> FileGroup:
+    """One file as the wizard first sees it: a CSV read at the line that looks like its header, or the
+    worksheets of a workbook (nothing more is read until the analyst picks one)."""
+    rel = files[0]
+    if rel.lower().endswith(".xlsx"):
+        return FileGroup(files, format="xlsx", sheets=_sheets(root, rel))
+    header_row, first_lines = _find_header(root, rel)
+    try:
+        group = _group(root, files, sample_rows, header_row=header_row)
+    except HeaderError as exc:
+        group = FileGroup(files, header_row=header_row, header_problem=str(exc).removeprefix(f"{rel}: "))
+    group.first_lines = first_lines
+    return group
+
+
+def _workbooks(files: list[str], read: list[FileGroup]) -> FileGroup:
+    """Workbooks that share a layout; only worksheets found in every one of them can be chosen."""
+    common = set.intersection(*(set(name for name, _ in g.sheets) for g in read))
+    group = FileGroup(files, format="xlsx", sheets=[(n, state) for n, state in read[0].sheets if n in common])
+    if not group.sheets:
+        group.problem = "the workbooks have no worksheet name in common."
+    return group
+
+
 class SetupSession:
-    """Guided creation of a source configuration for a local CSV file or a folder of CSV files."""
+    """Guided creation of a source configuration for a local CSV or Excel file, or a folder of them."""
 
     def __init__(self, root: Path, concepts: ConceptRegistry, groups: list[FileGroup], folder: bool,
-                 name: str):
+                 name: str, sample_rows: int = SAMPLE_ROWS):
         self.root = root
+        self.sample_rows = sample_rows
         self.concepts = concepts
         self.folder = folder
         self.name = name  # file stem or folder name; the suggested source name
@@ -218,35 +333,58 @@ class SetupSession:
     def start(cls, path: str | Path, concepts: ConceptRegistry, *, sample_rows: int = SAMPLE_ROWS) -> "SetupSession":
         path = Path(path)
         if path.is_dir():
-            files = sorted(p.relative_to(path).as_posix() for p in path.rglob("*")
-                           if p.is_file() and p.suffix.lower() == ".csv"
-                           and not any(part.startswith(".") for part in p.relative_to(path).parts))
-            if not files:
-                raise SetupError(f"{path}: no CSV files found in this folder or its subfolders.")
-            layouts: dict[str, list[str]] = {}
-            read: dict[str, tuple[list[str], dict[str, list[str]]]] = {}
-            unreadable: dict[str, str] = {}
-            for rel in files:
-                try:
-                    read[rel] = _inspect(path, rel, sample_rows)
-                except (SetupError, InspectionError) as exc:
-                    unreadable[rel] = str(exc).removeprefix(f"{rel}: ")
-                    layouts[rel] = [rel]  # its own table, which can only be left out
-                    continue
-                layouts.setdefault(re.sub(r"\d+", "#", rel), []).append(rel)
-            if not read:
-                raise SetupError(f"{path}: none of the CSV files can be set up by the wizard. "
-                                 + " ".join(f"{rel}: {why}" for rel, why in unreadable.items()))
-            groups = [FileGroup(group, problem=unreadable[group[0]]) if group[0] in unreadable
-                      else _group(path, group, sample_rows, read) for group in layouts.values()]
-            return cls(path, concepts, groups, folder=True, name=path.resolve().name)
-        if path.suffix.lower() != ".csv":
-            raise SetupError(f"{path.name}: only CSV files can be set up with the wizard for now.")
-        group = _group(path.parent, [path.name], sample_rows)
-        if len(group.columns) < 2:
+            return cls._start_folder(path, concepts, sample_rows)
+        if path.suffix.lower() not in SOURCE_SUFFIXES:
+            raise SetupError(f"{path.name}: only CSV and Excel (.xlsx) files can be set up with the wizard for now.")
+        try:
+            group = _layout(path.parent, [path.name], sample_rows)
+        except SetupError as exc:
+            raise SetupError(f"{str(exc).rstrip('.')}. Write this configuration by hand, or fix the file first.") from exc
+        if group.format == "csv" and not group.header_problem and len(group.columns) < 2:
             raise SetupError(f"{path.name}: the file has only {len(group.columns)} column(s); it needs a participant "
                              "ID and at least one other column.")
-        return cls(path.parent, concepts, [group], folder=False, name=path.stem)
+        return cls(path.parent, concepts, [group], folder=False, name=path.stem, sample_rows=sample_rows)
+
+    @classmethod
+    def _start_folder(cls, path: Path, concepts: ConceptRegistry, sample_rows: int) -> "SetupSession":
+        files = sorted(rel for rel in (p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file())
+                       if Path(rel).suffix.lower() in SOURCE_SUFFIXES
+                       and not any(part.startswith((".", "~$")) for part in rel.split("/")))  # ~$: Excel lock files
+        if not files:
+            raise SetupError(f"{path}: no CSV or Excel (.xlsx) files found in this folder or its subfolders.")
+        layouts: dict[tuple[str, int], list[str]] = {}
+        groups: dict[str, FileGroup] = {}  # files already read on their own
+        unreadable: dict[str, str] = {}
+        for rel in files:
+            try:
+                groups[rel] = _layout(path, [rel], sample_rows)
+            except SetupError as exc:
+                unreadable[rel] = str(exc).removeprefix(f"{rel}: ")
+                layouts[(rel, 0)] = [rel]  # its own table, which can only be left out
+                continue
+            # one table per path pattern and header line: ingestion reads every file of a table the same way
+            layouts.setdefault((_name_pattern(rel), groups[rel].header_row), []).append(rel)
+        if not groups:
+            raise SetupError(f"{path}: none of the files can be set up by the wizard. "
+                             + " ".join(f"{rel}: {why}" for rel, why in unreadable.items()))
+        tables = []
+        for members in layouts.values():
+            first = members[0]
+            if first in unreadable:
+                tables.append(FileGroup(members, problem=unreadable[first]))
+            elif groups[first].format == "xlsx":
+                tables.append(_workbooks(members, [groups[rel] for rel in members]))
+            elif any(groups[rel].header_problem for rel in members):
+                problem = next(f"{rel}: {groups[rel].header_problem}" for rel in members if groups[rel].header_problem)
+                tables.append(FileGroup(members, header_row=groups[first].header_row, header_problem=problem,
+                                        first_lines=groups[first].first_lines))
+            else:
+                group = _group(path, members, sample_rows,
+                               {rel: (groups[rel].columns, groups[rel].samples) for rel in members},
+                               header_row=groups[first].header_row)
+                group.first_lines = groups[first].first_lines
+                tables.append(group)
+        return cls(path, concepts, tables, folder=True, name=path.resolve().name, sample_rows=sample_rows)
 
     # ----------------------------------------------------------------- questions
     @property
@@ -345,10 +483,55 @@ class _Table:
     def __init__(self, session: SetupSession, number: int, group: FileGroup):
         self.s = session
         self.number = number
-        self.group = group
-        self.columns = group.columns
-        self._samples = group.samples
+        self.group = group  # the files, as first read; columns change if another header line is chosen
+        self._reads: dict[tuple[str | None, int], FileGroup] = (
+            {(None, group.header_row): group} if group.format == "csv" and not group.header_problem else {})
+        self._headers: dict[str | None, tuple[int, list[str]]] = {None: (group.header_row, group.first_lines)}
         self.prefix = f"{number}/" if session.folder else ""
+
+    # ---- what the files contain, read with the chosen worksheet and header line
+    @property
+    def layout(self) -> FileGroup:
+        if not self.has("header_row"):
+            return self.group
+        return self._read(self.get("sheet"), int(self.get("header_row")))
+
+    @property
+    def columns(self) -> list[str]:
+        return self.layout.columns
+
+    @property
+    def _samples(self) -> dict[str, list[str]]:
+        return self.layout.samples
+
+    def _read(self, sheet: str | None, header_row: int) -> FileGroup:
+        """Raises SetupError if a file cannot be read this way."""
+        if (sheet, header_row) not in self._reads:
+            self._reads[(sheet, header_row)] = _group(self.s.root, self.group.files, self.s.sample_rows,
+                                                      sheet=sheet, header_row=header_row)
+        return self._reads[(sheet, header_row)]
+
+    def _header(self) -> tuple[int, list[str]]:
+        """Suggested header line and the first lines, for the chosen worksheet."""
+        sheet = self.get("sheet")
+        if sheet not in self._headers:
+            self._headers[sheet] = _find_header(self.s.root, self.group.files[0], sheet)
+        return self._headers[sheet]
+
+    @property
+    def _row_word(self) -> str:
+        return "row" if self.group.format == "xlsx" else "line"
+
+    def _header_problem(self, header_row: int) -> str | None:
+        """Why the columns cannot be read at this line, or None."""
+        try:
+            layout = self._read(self.get("sheet"), header_row)
+        except SetupError as exc:
+            return str(exc)
+        if len(layout.columns) < 2:
+            return (f"{self._row_word.capitalize()} {header_row} has only {len(layout.columns)} column name(s); "
+                    "a table needs a participant ID and at least one other column.")
+        return None
 
     # ---- answers of this table
     def key(self, qid: str) -> str:
@@ -387,6 +570,9 @@ class _Table:
             yield from self._file_questions()
             if not self.included:
                 return
+        yield from self._read_questions()
+        if not self.has("header_row"):
+            return
         pid = self._suggest_participant_id()
         choices = tuple(self.columns) + ((PATH,) if self._multi_file() else ())
         yield self.q(
@@ -414,6 +600,27 @@ class _Table:
             suggestion=self._suggest_table_kind(), choices=(READINGS, PARTICIPANTS))
         yield from self._time_questions()
 
+    def _read_questions(self):
+        """Worksheet (Excel only, never suggested) and the line with the column names."""
+        if self.group.format == "xlsx":
+            listed = ", ".join(name if state == "visible" else f"{name} ({state})" for name, state in self.group.sheets)
+            yield self.q("sheet", "Which worksheet holds the data?",
+                         f"Worksheets: {listed}. Type the name exactly; the wizard never picks one for you.",
+                         choices=tuple(name for name, _ in self.group.sheets))
+            if not self.has("sheet"):
+                return
+        header_row, first_lines = self._header()
+        word = self._row_word
+        problem = self._header_problem(header_row)
+        why = (f"{word.capitalize()} {header_row} looks like the header but cannot be used: {problem} "
+               if problem else f"The suggestion is the first {word} as wide as the {word} after it. ")
+        yield self.q(
+            "header_row", f"Which {word} holds the column names?",
+            f"Earlier {word}s, such as export notes or a title, are skipped. {why}"
+            + ("\n" + "\n".join(first_lines) if problem and first_lines else ""),
+            suggestion=None if problem else str(header_row),
+            suggestion_detail=None if problem else "\n".join(first_lines) or None)
+
     def _file_questions(self):
         g = self.group
         if g.problem:
@@ -421,10 +628,21 @@ class _Table:
                          "you can add it to the configuration by hand later. (press Enter)",
                          "Files the wizard cannot read safely are never guessed at.", suggestion="no", choices=("no",))
             return
-        shown_columns = ", ".join(g.columns[:8]) + (", ..." if len(g.columns) > 8 else "")
+        if g.format == "xlsx":
+            contents = "Worksheets: " + ", ".join(name for name, _ in g.sheets)
+        elif g.header_problem:
+            contents = f"The column names could not be read at line {g.header_row}; you can choose another line"
+        else:
+            contents = "Columns: " + ", ".join(g.columns[:8]) + (", ..." if len(g.columns) > 8 else "")
+        named_alike = [t for t in self.s.tables if t is not self and not t.group.problem
+                       and _name_pattern(t.group.files[0]) == _name_pattern(g.files[0])]
+        if g.format == "csv" and named_alike:
+            contents += (f". These files have their column names on line {g.header_row}; files named like them "
+                         "with the column names on another line are a separate table, because all files of a "
+                         "table are read from the same line")
         yield self.q(
             "include", f"Found {len(g.files)} file(s) like '{g.pattern}'. Set them up as one table? (yes/no)",
-            f"Columns: {shown_columns}. Example files: {', '.join(g.files[:3])}.",
+            f"{contents}. Example files: {', '.join(g.files[:3])}.",
             suggestion="yes", choices=YES_NO)
         if self.get("include") != "yes":
             return
@@ -518,7 +736,7 @@ class _Table:
                          "Error codes are only applied when documented, e.g. data dictionary, section 'LDL'.")
         if readings:
             yield from self._origin_questions(col)
-        found = self.group.coverage.get(col, 0)
+        found = self.layout.coverage.get(col, 0)
         yield self.q(
             f"required:{col}", f"Must every file contain the column '{col}'? (yes/no)",
             "Answer yes to stop ingestion when a file lacks it, no to continue without it."
@@ -564,6 +782,10 @@ class _Table:
                 raise AnswerError(f"A table is already called '{value}'.")
         if qid == "files":
             self._validate_files(value)
+        if qid == "sheet" and value not in q.choices:
+            raise AnswerError(f"'{value}' is not one of the worksheets: {', '.join(q.choices)}.")
+        if qid == "header_row":
+            self._validate_header_row(value)
         if qid == "exclude" and value and not all(p.strip() for p in value.split(",")):
             raise AnswerError("Separate the paths or patterns with commas, without empty entries.")
         if qid == "exclude":
@@ -619,9 +841,18 @@ class _Table:
         matched = self._matched_files(value)
         if not matched:
             raise AnswerError(f"No files in the folder match '{value}'.")
-        others = [f for f in matched if not f.lower().endswith(".csv")]
+        others = [f for f in matched if Path(f).suffix.lower() not in SOURCE_SUFFIXES]
         if others:
-            raise AnswerError(f"Only CSV files can be set up for now; '{value}' also matches {others[0]}.")
+            raise AnswerError(f"Only CSV and Excel (.xlsx) files can be set up for now; '{value}' also matches "
+                              f"{others[0]}.")
+
+    def _validate_header_row(self, value: str) -> None:
+        word = self._row_word
+        if not re.fullmatch(r"[1-9][0-9]*", value):
+            raise AnswerError(f"Enter the {word} number, e.g. 3.")
+        problem = self._header_problem(int(value))
+        if problem:
+            raise AnswerError(f"{problem} Enter another {word}.")
 
     def _validate_regex(self, value: str) -> None:
         try:
@@ -870,8 +1101,13 @@ class _Table:
 
     # ---- rendering
     def render(self, out: _Rendered) -> dict[str, Any]:
-        table: dict[str, Any] = {"name": self.name, "files": self._render_files(),
-                                 "participant_id": self._render_participant_id()}
+        table: dict[str, Any] = {"name": self.name, "files": self._render_files()}
+        header_row = int(self.get("header_row"))
+        if self.group.format == "xlsx":
+            table["read"] = {"format": "xlsx", "sheet": self.get("sheet"), "header_row": header_row}
+        elif header_row != 1:
+            table["read"] = {"header_row": header_row}
+        table["participant_id"] = self._render_participant_id()
         if self._kind() is ConceptKind.ATTRIBUTE:
             table["attributes"] = [self._attribute(col, out) for col in self._value_columns()
                                    if self.get(f"map_column:{col}")]

@@ -97,6 +97,9 @@ def test_wrong_answers_are_refused_with_a_plain_reason(source_file, concepts):
     with pytest.raises(AnswerError, match="lowercase"):
         session.answer("My Study")
     session.answer("")  # accept the suggested name
+    with pytest.raises(AnswerError, match="line number"):
+        session.answer("first")
+    session.answer("")  # the header is on line 1
     with pytest.raises(AnswerError, match="not one of the columns"):
         session.answer("nope")
     session.answer("")  # participant ID
@@ -186,7 +189,7 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
 
 
 # ---------------------------------------------------------------------------- the new-source command
-ANSWERS = ["", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
+ANSWERS = ["", "", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
 
 
 def _new_source(monkeypatch, lines, *args):
@@ -251,7 +254,7 @@ def test_columns_with_the_same_generated_stream_name_stay_distinct(tmp_path, con
 
 def test_an_invalid_timestamp_format_is_refused_not_a_crash(source_file, concepts):
     session = SetupSession.start(source_file, concepts)
-    for _ in range(4):  # name, participant ID, kind of file, timestamp column
+    for _ in range(5):  # name, header line, participant ID, kind of file, timestamp column
         session.answer("")
     with pytest.raises(AnswerError, match="not a valid"):
         session.answer("%Q")
@@ -259,7 +262,7 @@ def test_an_invalid_timestamp_format_is_refused_not_a_crash(source_file, concept
 
 def test_an_invalid_timestamp_format_is_refused_without_samples(tmp_path, concepts):
     session = SetupSession.start(_write(tmp_path, "participant,time,HR\n1,,70\n"), concepts)
-    for answer in ("", "", "readings", ""):  # one row: the kind of file cannot be suggested
+    for answer in ("", "", "", "readings", ""):  # one row: the kind of file cannot be suggested
         session.answer(answer)
     assert session.question.id == "timestamp_format" and session.question.suggestion is None
     with pytest.raises(AnswerError, match="not a valid"):
@@ -269,30 +272,42 @@ def test_an_invalid_timestamp_format_is_refused_without_samples(tmp_path, concep
 def test_sample_times_mixing_offsets_and_no_offsets_are_explained(tmp_path, concepts):
     path = _write(tmp_path, "participant,time,HR\n1,2024-03-01T08:00:00+01:00,70\n1,2024-03-01T08:05:00,71\n")
     session = SetupSession.start(path, concepts)
-    for _ in range(5):
+    for _ in range(6):
         session.answer("" if session.question.suggestion else "ISO8601")
     for answer in ("offset", "local", "Europe/Berlin"):
         with pytest.raises(AnswerError, match="mix"):
             session.answer(answer)
 
 
+def test_a_file_with_a_single_column_is_refused_up_front(tmp_path, concepts):
+    with pytest.raises(SetupError, match="only 1 column"):
+        SetupSession.start(_write(tmp_path, "participant\n1\n"), concepts)
+
+
 @pytest.mark.parametrize("text, reason", [
-    ("participant\n1\n", "only"),
     ("participant,time,,HR\n1,2024-03-01 08:00:00,x,70\n", "no name"),
     ("participant,time,value,Value\n1,2024-03-01 08:00:00,1,2\n", "repeated"),
 ])
-def test_files_the_wizard_cannot_map_are_refused_up_front(tmp_path, concepts, text, reason):
-    from pghd_ready.core.setup_session import SetupError
-    path = _write(tmp_path, text)
-    with pytest.raises(SetupError, match=reason):
-        session = SetupSession.start(path, concepts)
-        run(session, {**BASIC, "participant_id_column": "participant", "timestamp_column": "time"})
+def test_a_header_the_wizard_cannot_map_is_explained_at_the_header_question(tmp_path, concepts, text, reason):
+    session = SetupSession.start(_write(tmp_path, text), concepts)
+    session.answer("")
+    q = session.question
+    assert q.id == "header_row" and q.suggestion is None and reason in q.help
+    with pytest.raises(AnswerError, match=reason):
+        session.answer("1")
 
 
-def test_only_csv_files_are_accepted_for_now(tmp_path, concepts, monkeypatch, capsys):
+def test_only_csv_and_excel_files_are_accepted(tmp_path, concepts, monkeypatch, capsys):
+    path = _write(tmp_path, "a\tb\n", name="s.tsv")
+    assert _new_source(monkeypatch, [], str(path), "--concepts", *map(str, syn.CONCEPT_FILES)) == 1
+    assert "only CSV and Excel" in capsys.readouterr().err
+
+
+def test_a_damaged_workbook_is_refused_with_a_plain_reason(tmp_path, concepts, monkeypatch, capsys):
+    pytest.importorskip("openpyxl")
     path = _write(tmp_path, "not really a workbook", name="s.xlsx")
     assert _new_source(monkeypatch, [], str(path), "--concepts", *map(str, syn.CONCEPT_FILES)) == 1
-    assert "only CSV" in capsys.readouterr().err
+    assert "s.xlsx" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------- default concept registries
@@ -320,7 +335,7 @@ def test_registries_in_the_current_folder_take_precedence(tmp_path, source_file,
     (tmp_path / "configs" / "conditions" / "study.yaml").write_text(
         "concepts:\n  blood_ketone: {kind: observation, value_type: numeric, canonical_unit: mmol/L, "
         "description: Ketone}\n", encoding="utf-8")
-    answers = ["", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
+    answers = ["", "", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
     assert _new_source(monkeypatch, answers, str(source_file)) == 0
     assert "study.yaml" in capsys.readouterr().out
 
@@ -414,7 +429,7 @@ def test_unknown_and_unconvertible_units_are_refused_and_can_be_re_entered(tmp_p
 
 def test_command_shows_the_suggested_concept_description(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    answers = ["", "", "", "", "", "local", "no", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
+    answers = ["", "", "", "", "", "", "local", "no", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
     assert _new_source(monkeypatch, answers, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     out = capsys.readouterr().out
     assert "Heart rate in beats per minute" in out
@@ -649,8 +664,8 @@ def test_a_two_column_participant_file_is_accepted(tmp_path, concepts):
 
 def test_a_readings_file_needs_a_timestamp_and_a_value_column(tmp_path, concepts):
     session = SetupSession.start(_write(tmp_path, "subject,Sex\nA1,F\nA1,M\n", name="p.csv"), concepts)
-    session.answer("")
-    session.answer("")
+    for _ in range(3):  # name, header line, participant ID
+        session.answer("")
     with pytest.raises(AnswerError, match="timestamp"):
         session.answer("readings")
 
@@ -658,8 +673,8 @@ def test_a_readings_file_needs_a_timestamp_and_a_value_column(tmp_path, concepts
 def test_participants_is_not_suggested_when_a_column_looks_like_time(tmp_path, concepts):
     path = _write(tmp_path, "participant,time,HR\n1,2024-03-01 08:00:00,70\n2,2024-03-01 08:00:00,71\n")
     session = SetupSession.start(path, concepts)
-    session.answer("")
-    session.answer("")
+    for _ in range(3):  # name, header line, participant ID
+        session.answer("")
     assert session.question.id == "table_kind" and session.question.suggestion is None
 
 
@@ -798,11 +813,11 @@ def test_command_accepts_a_folder(tmp_path, monkeypatch, capsys):
 
 def test_a_file_the_wizard_cannot_read_is_named_and_left_out(tmp_path, concepts):
     root = _study(tmp_path)
-    (root / "notes.csv").write_text("subject,value,value\n1,2,3\n", encoding="utf-8")
+    (root / "notes.csv").write_text(UNPARSABLE, encoding="utf-8")
     session = SetupSession.start(root, concepts)
     # tables: 1 app, 2 device, 3 notes (unreadable), 4 profile
     asked = {q.key: q for q in run(session, {**STUDY, "4/participant_id_format": "3"})}
-    assert "notes.csv" in asked["3/include"].prompt and "repeated" in asked["3/include"].prompt
+    assert "notes.csv" in asked["3/include"].prompt and "could not be parsed" in asked["3/include"].prompt
     assert asked["3/include"].choices == ("no",)
     assert [t["name"] for t in session.to_mapping()["tables"]] == ["app", "device", "profile"]
     with pytest.raises(AnswerError, match="cannot be set up"):
@@ -820,11 +835,14 @@ def test_columns_that_differ_only_in_spacing_or_case_are_one_column(tmp_path, co
     assert session.tables[0].group.coverage["Sensor B "] == 2
 
 
+UNPARSABLE = "".join(f'a,"b"{n}\n' for n in range(40))  # text after a closing quote on every line
+
+
 def test_leaving_out_every_readable_table_is_refused_even_when_an_unreadable_file_comes_last(tmp_path, concepts):
     root = tmp_path / "s"
     root.mkdir()
     (root / "a.csv").write_text("user,Timestamp,HR\n1,2024-03-01 08:00:00,60\n", encoding="utf-8")
-    (root / "z.csv").write_text("x,x\n1,2\n", encoding="utf-8")  # repeated columns: cannot be set up
+    (root / "z.csv").write_text(UNPARSABLE, encoding="utf-8")
     session = SetupSession.start(root, concepts)
     session.answer("study")
     assert session.question.key == "1/include"
@@ -835,8 +853,8 @@ def test_leaving_out_every_readable_table_is_refused_even_when_an_unreadable_fil
 def test_a_folder_with_only_unreadable_files_is_refused_up_front(tmp_path, concepts):
     root = tmp_path / "s"
     root.mkdir()
-    (root / "z.csv").write_text("x,x\n1,2\n", encoding="utf-8")
-    with pytest.raises(SetupError, match="none of the CSV files"):
+    (root / "z.csv").write_text(UNPARSABLE, encoding="utf-8")
+    with pytest.raises(SetupError, match="none of the files"):
         SetupSession.start(root, concepts)
 
 
@@ -869,3 +887,172 @@ def test_the_id_examples_use_the_files_that_are_kept(tmp_path, concepts):
     _at(session, "2/participant_id_regex", {**STUDY, "1/include": "no", "2/exclude": "device/user_01/user_01.csv"})
     detail = session.question.suggestion_detail or ""
     assert "user_02" in detail and "user_01" not in detail
+
+
+# ---------------------------------------------------------------------------- preamble lines, Excel workbooks
+PREAMBLE_CSV = "Device export\nExported on,2024-03-02\n" + CSV
+
+
+def test_lines_before_the_header_are_found_and_skipped(tmp_path, concepts):
+    path = tmp_path / "raw" / "export.csv"
+    path.parent.mkdir()
+    path.write_text(PREAMBLE_CSV, encoding="utf-8")
+    session = SetupSession.start(path, concepts)
+    asked = {q.key: q for q in run(session, BASIC)}
+    assert asked["header_row"].suggestion == "3"
+    assert asked["header_row"].suggestion_detail.startswith("line 1: Device export")
+    mapping = session.to_mapping()
+    assert mapping["tables"][0]["read"] == {"header_row": 3}
+    result = ingest_source(SourceConfig.from_mapping(mapping), path.parent, concepts)
+    assert len(result.observations) == 6
+
+
+def test_a_header_line_that_cannot_be_read_is_refused(tmp_path, concepts):
+    path = _write(tmp_path, "note,note\n" + CSV)  # line 1 repeats a name
+    session = SetupSession.start(path, concepts)
+    session.answer("")
+    assert session.question.suggestion == "2"
+    with pytest.raises(AnswerError, match="repeated.*Enter another line"):
+        session.answer("1")
+
+
+def _workbook(path, sheets):
+    """Write a fictional workbook: {sheet name: (rows, hidden)}."""
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for name, (rows, hidden) in sheets.items():
+        sheet = book.create_sheet(name)
+        for row in rows:
+            sheet.append(row)
+        if hidden:
+            sheet.sheet_state = "hidden"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    book.save(path)
+    return path
+
+
+def _readings_rows():
+    from datetime import datetime
+    return [["Exported from the study app"],
+            ["participant", "time", "HR"],
+            [1, datetime(2024, 3, 1, 8, 0), 70], [1, datetime(2024, 3, 1, 8, 5), 72],
+            [2, datetime(2024, 3, 1, 9, 0), 80]]
+
+
+def test_a_worksheet_is_never_picked_for_the_analyst(tmp_path, concepts):
+    path = _workbook(tmp_path / "raw" / "study.xlsx", {
+        "Notes": ([["About this export"]], False), "Readings": (_readings_rows(), False), "Old": ([["x"]], True)})
+    session = SetupSession.start(path, concepts)
+    session.answer("")
+    q = session.question
+    assert q.id == "sheet" and q.suggestion is None
+    assert q.choices == ("Notes", "Readings", "Old") and "Old (hidden)" in q.help
+    with pytest.raises(AnswerError, match="needs an answer"):
+        session.answer("")
+    with pytest.raises(AnswerError, match="not one of the worksheets"):
+        session.answer("readings")
+    session.answer("Readings")
+    assert session.question.id == "header_row" and session.question.suggestion == "2"
+    asked = {q.id: q for q in run(session, {"timezone": "local", "map_column:HR": "heart_rate", "unit:HR": "/min"})}
+    assert asked["timestamp_format"].suggestion == "%Y-%m-%d %H:%M:%S"  # Excel dates as ingestion reads them
+    mapping = session.to_mapping()
+    assert mapping["tables"][0]["files"] == {"path": "study.xlsx"}
+    assert mapping["tables"][0]["read"] == {"format": "xlsx", "sheet": "Readings", "header_row": 2}
+    result = ingest_source(SourceConfig.from_mapping(mapping), path.parent, concepts)
+    assert len(result.observations) == 3
+    assert sorted(result.observations["participant_id"].unique()) == ["study:1", "study:2"]
+
+
+def test_without_the_excel_reader_the_wizard_says_how_to_install_it(tmp_path, concepts, monkeypatch):
+    path = _workbook(tmp_path / "raw" / "study.xlsx", {"Readings": (_readings_rows(), False)})
+    (path.parent / "other.csv").write_text(CSV, encoding="utf-8")
+    monkeypatch.setitem(__import__("sys").modules, "openpyxl", None)  # as if it were not installed
+    with pytest.raises(SetupError, match=r"Excel support is not installed.*pip install -e '\.\[excel\]'"):
+        SetupSession.start(path, concepts)
+    session = SetupSession.start(path.parent, concepts)  # in a folder, the workbook is left out
+    _at(session, "2/include", {"1/timezone": "local", "1/unit:HR": "/min", "1/unit:Glucose": "mg/dL"})  # 1 other.csv
+    assert "study.xlsx" in session.question.prompt and "Excel support is not installed" in session.question.prompt
+
+
+def test_workbooks_in_a_folder_share_a_table_and_a_worksheet(tmp_path, concepts):
+    root = tmp_path / "study"
+    for n in ("01", "02"):
+        _workbook(root / f"user_{n}.xlsx", {"Readings": (_readings_rows(), False), f"Notes {n}": ([["x"]], False)})
+    (root / "~$user_01.xlsx").write_bytes(b"lock file left by Excel")
+    session = SetupSession.start(root, concepts)
+    assert len(session.tables) == 1
+    asked = {q.key: q for q in run(session, {"sheet": "Readings", "timezone": "local", "participant_id_column": "participant",
+                                             "map_column:HR": "heart_rate", "unit:HR": "/min"})}
+    assert asked["1/sheet"].choices == ("Readings",)  # only worksheets found in every workbook
+    table = session.to_mapping()["tables"][0]
+    assert table["files"] == {"glob": "user_*.xlsx"}
+    assert table["read"] == {"format": "xlsx", "sheet": "Readings", "header_row": 2}
+
+
+def test_command_shows_the_first_lines_of_a_file_one_per_line(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "raw" / "export.csv"
+    path.parent.mkdir()
+    path.write_text(PREAMBLE_CSV, encoding="utf-8")
+    _new_source(monkeypatch, ["", ""], str(path), "--concepts", *map(str, syn.CONCEPT_FILES))
+    out = capsys.readouterr().out
+    assert "\n    line 1: Device export\n    line 2: Exported on, 2024-03-02\n" in out
+
+
+@pytest.mark.parametrize("text, line", [
+    ("id,value\n1,2\n3,4,a late note\n", "1"),  # a wider data row further down is not the header
+    ('"Exported" by app v2\n\n' + CSV, "3"),  # a line the CSV reader cannot parse
+    (PREAMBLE_CSV, "3"),
+])
+def test_the_suggested_header_line(tmp_path, concepts, text, line):
+    session = SetupSession.start(_write(tmp_path, text), concepts)
+    session.answer("")
+    assert session.question.id == "header_row" and session.question.suggestion == line
+
+
+def test_a_wider_data_row_does_not_split_a_folder(tmp_path, concepts):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "user_1.csv").write_text("id,ts,value\n1,2024-01-01 08:00,5\n", encoding="utf-8")
+    (root / "user_2.csv").write_text("id,ts,value\n2,2024-01-01 08:00,5\n2,2024-01-01 08:05,6,late note\n",
+                                      encoding="utf-8")
+    assert len(SetupSession.start(root, concepts).tables) == 1
+
+
+def test_files_split_by_their_header_line_say_why(tmp_path, concepts):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "user_1.csv").write_text(CSV, encoding="utf-8")
+    (root / "user_2.csv").write_text("Device export\n\n" + CSV, encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    assert len(session.tables) == 2
+    session.answer("")
+    assert "line 1" in session.question.help and "separate table" in session.question.help
+
+
+@pytest.mark.parametrize("bad", ["²", "0", "two"])
+def test_a_header_line_must_be_a_plain_number(source_file, concepts, bad):
+    session = SetupSession.start(source_file, concepts)
+    session.answer("")
+    with pytest.raises(AnswerError, match="line number"):
+        session.answer(bad)
+
+
+def test_a_header_with_an_unnamed_column_is_named_but_not_suggested(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, "id,value,\n1,2,x\n"), concepts)
+    session.answer("")
+    q = session.question
+    assert q.suggestion is None and "Line 1 looks like the header" in q.help and "no name" in q.help
+
+
+def test_a_folder_file_with_a_bad_header_line_can_still_be_set_up(tmp_path, concepts):
+    root = _study(tmp_path)
+    (root / "notes.csv").write_text("Notes export,x,x\nsubject,Sex\n1,F\n2,M\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    # tables: 1 app, 2 device, 3 notes, 4 profile
+    _at(session, "3/include", {**STUDY, "1/include": "no", "2/unit:HR": "/min"})
+    assert "could not be read at line 1" in session.question.help
+    _at(session, "3/header_row", {})
+    assert session.question.suggestion is None
+    session.answer("2")
+    assert session.question.key == "3/participant_id_column" and session.question.choices == ("subject", "Sex")
