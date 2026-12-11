@@ -198,6 +198,56 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
         session.to_yaml()
 
 
+# ---------------------------------------------------------------------------- trial run
+def _files(root):
+    return sorted((p.relative_to(root).as_posix(), p.stat().st_mtime_ns) for p in root.rglob("*"))
+
+
+def test_a_clean_trial_run_counts_what_was_found_and_writes_nothing(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, BASIC)
+    before = _files(tmp_path)
+    trial = session.trial_run()
+    assert _files(tmp_path) == before
+    assert (trial.readings, trial.events, trial.participants, trial.participant_facts) == (6, 0, 2, 0)
+    assert trial.rejected == {} and trial.problem is None
+    assert "6 readings" in trial.text() and "No rows were rejected" in trial.text()
+
+
+def test_a_trial_run_explains_rejected_rows_in_plain_language(tmp_path, concepts):
+    path = _write(tmp_path, CSV + "2,not a time,71,100\n,2024-03-01 08:10:00,71,100\n")
+    session = SetupSession.start(path, concepts)
+    run(session, {**BASIC, "timestamp_format": "%Y-%m-%d %H:%M:%S"})  # not suggested: a sample value does not fit
+    trial = session.trial_run()
+    assert trial.rejected == {"the timestamp text does not match the declared format": 1,
+                              "no participant identifier could be determined for the row": 1}
+    assert "2 rows were rejected" in trial.text()
+    assert "1 row: no participant identifier could be determined for the row" in trial.text()
+
+
+def test_a_trial_run_reads_only_the_first_rows_of_each_file(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, BASIC)
+    trial = session.trial_run(row_limit=2)
+    assert trial.readings == 4  # two rows, two mapped columns
+    assert "first 2 rows" in trial.text() and "later rows are not checked" in trial.text()
+
+
+def test_a_trial_run_that_cannot_ingest_says_why(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, BASIC)
+    source_file.unlink()  # e.g. moved after the questions were answered
+    trial = session.trial_run()
+    assert "readings.csv" in trial.problem and "Error" not in trial.problem
+    assert trial.text().startswith("The trial run stopped: ")
+
+
+def test_a_trial_run_needs_every_question_answered(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    with pytest.raises(AnswerError, match="still unanswered"):
+        session.trial_run()
+
+
 # ---------------------------------------------------------------------------- drafts
 def test_a_question_left_open_makes_a_draft_that_is_refused(source_file, concepts):
     session = SetupSession.start(source_file, concepts)
@@ -331,11 +381,12 @@ def _new_source(monkeypatch, lines, *args):
 def test_command_saves_a_configuration_that_ingests(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     concept_args = ["--concepts", *map(str, syn.CONCEPT_FILES)]
-    assert _new_source(monkeypatch, ANSWERS + [""], str(source_file), *concept_args) == 0
+    assert _new_source(monkeypatch, ANSWERS + ["", ""], str(source_file), *concept_args) == 0  # trial run, save
     saved = tmp_path / "configs" / "sources" / "readings.yaml"
     assert saved.is_file()
     out = capsys.readouterr().out
     assert "Which column holds the participant ID?" in out and "72, 75, 70" in out
+    assert "Trial run on the first 300 rows of 1 file" in out and "6 readings" in out
     assert cli.main(["ingest", "--source", str(saved), *concept_args, "--data-root", str(source_file.parent),
                      "--out", str(tmp_path / "out")]) == 0
 
@@ -348,14 +399,14 @@ def test_command_never_overwrites_an_existing_file(tmp_path, source_file, monkey
     assert _new_source(monkeypatch, ANSWERS, str(source_file), *concept_args, "--out", str(existing)) == 1
     assert "already exists" in capsys.readouterr().err
     # at the save prompt, an existing path is refused and another one asked for
-    assert _new_source(monkeypatch, ANSWERS + [str(existing), "new.yaml"], str(source_file), *concept_args) == 0
+    assert _new_source(monkeypatch, ANSWERS + ["no", str(existing), "new.yaml"], str(source_file), *concept_args) == 0
     assert existing.read_text(encoding="utf-8") == "original\n"
     assert (tmp_path / "new.yaml").is_file()
 
 
 def test_command_explains_a_refused_answer_and_asks_again(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    lines = ["Bad Name"] + ANSWERS + [""]
+    lines = ["Bad Name"] + ANSWERS + ["no", ""]
     assert _new_source(monkeypatch, lines, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     assert "must start with a lowercase letter" in capsys.readouterr().out
 
@@ -375,8 +426,8 @@ def test_command_saves_a_draft_and_resumes_it_into_a_configuration(tmp_path, sou
     assert cli.main(ingest) == 1
     assert "Which timezone" in capsys.readouterr().err
     # resuming asks only the open question; the finished configuration replaces the draft
-    assert _new_source(monkeypatch, ["local", ""], str(source_file), *concept_args, "--resume", str(saved)) == 0
-    assert capsys.readouterr().out.count("> ") == 2  # the timezone and where to save
+    assert _new_source(monkeypatch, ["local", "no", ""], str(source_file), *concept_args, "--resume", str(saved)) == 0
+    assert capsys.readouterr().out.count("> ") == 3  # the timezone, the trial run and where to save
     assert "draft" not in yaml.safe_load(saved.read_text())
     assert cli.main([*ingest[:-1], str(tmp_path / "out2")]) == 0
 
@@ -399,7 +450,7 @@ def test_resuming_never_overwrites_another_existing_file(tmp_path, source_file, 
     resume = [str(source_file), *concept_args, "--resume", "draft.yaml"]
     assert _new_source(monkeypatch, ANSWERS[2:], *resume, "--out", str(existing)) == 1
     assert "already exists" in capsys.readouterr().err
-    assert _new_source(monkeypatch, [*ANSWERS[2:], str(existing), "new.yaml"], *resume) == 0
+    assert _new_source(monkeypatch, [*ANSWERS[2:], "no", str(existing), "new.yaml"], *resume) == 0
     assert existing.read_text(encoding="utf-8") == "original\n"
     assert "already exists" in capsys.readouterr().out
     assert "tables" in yaml.safe_load((tmp_path / "new.yaml").read_text())
@@ -487,7 +538,7 @@ def test_a_damaged_workbook_is_refused_with_a_plain_reason(tmp_path, concepts, m
 
 
 # ---------------------------------------------------------------------------- default concept registries
-GLUCOSE_ANSWERS = ANSWERS + [""]
+GLUCOSE_ANSWERS = ANSWERS + ["no", ""]
 
 
 def test_without_concepts_the_shared_and_all_condition_registries_are_used(tmp_path, source_file, monkeypatch, capsys):
@@ -511,7 +562,7 @@ def test_registries_in_the_current_folder_take_precedence(tmp_path, source_file,
     (tmp_path / "configs" / "conditions" / "study.yaml").write_text(
         "concepts:\n  blood_ketone: {kind: observation, value_type: numeric, canonical_unit: mmol/L, "
         "description: Ketone}\n", encoding="utf-8")
-    answers = ["", "", "", "", "", "", "local", "no", "", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
+    answers = ["", "", "", "", "", "", "local", "no", "", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), "no", ""]
     assert _new_source(monkeypatch, answers, str(source_file)) == 0
     assert "study.yaml" in capsys.readouterr().out
 
@@ -605,7 +656,7 @@ def test_unknown_and_unconvertible_units_are_refused_and_can_be_re_entered(tmp_p
 
 def test_command_shows_the_suggested_concept_description(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    answers = ["", "", "", "", "", "", "local", "no", "", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
+    answers = ["", "", "", "", "", "", "local", "no", "", *column("", "/min"), *column("", "mg/dL"), "no", ""]  # Enter accepts both
     assert _new_source(monkeypatch, answers, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     out = capsys.readouterr().out
     assert "Heart rate in beats per minute" in out
@@ -981,7 +1032,7 @@ def test_command_accepts_a_folder(tmp_path, monkeypatch, capsys):
         answer = STUDY.get(q.key, "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], ""))
         session_answers.append(answer)
         session.answer(answer)
-    assert _new_source(monkeypatch, session_answers + [""], str(root), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
+    assert _new_source(monkeypatch, session_answers + ["no", ""], str(root), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     out = capsys.readouterr().out
     assert f"--data-root {root}" in out
     assert (tmp_path / "configs" / "sources" / "my_study.yaml").is_file()

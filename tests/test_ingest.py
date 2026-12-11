@@ -577,3 +577,37 @@ def test_ingestion_refuses_a_draft_and_names_its_open_questions(tmp_path):
         ingest_and_write(draft, syn.concepts(), root, out, base_dir=tmp_path, record_git=False)
     assert "Which timezone" in (out / "ingestion_report.md").read_text(encoding="utf-8")
     assert not (out / "observations.parquet").exists()
+
+
+def test_a_row_limit_reads_only_the_first_data_rows_of_each_file(wide, result):
+    """The trial run of `pghd-ready new-source` ingests the first rows of each file; outputs stay consistent."""
+    root, cfg = wide
+    capped = ingest_source(cfg, root, syn.concepts(), max_rows=3)
+    full_stats = result.file_stats.set_index("source_file")["n_records"]
+    assert capped.file_stats.set_index("source_file")["n_records"].to_dict() == {
+        f: min(3, int(n)) for f, n in full_stats.items()}
+    key = ["source_file", "source_row", "stream_id", "raw_value"]
+    kept = capped.observations[key].merge(result.observations[key], how="left", indicator=True)
+    assert (kept["_merge"] == "both").all() and 0 < len(capped.observations) < len(result.observations)
+    assert set(capped.rejected_records["reason"]) < set(result.rejected_records["reason"])
+    with pytest.raises(ValueError, match="at least 1"):
+        ingest_source(cfg, root, syn.concepts(), max_rows=0)
+
+
+def test_a_row_limit_larger_than_every_file_changes_nothing(wide, result):
+    root, cfg = wide
+    capped = ingest_source(cfg, root, syn.concepts(), max_rows=10_000)
+    pd.testing.assert_frame_equal(capped.file_stats, result.file_stats)
+    pd.testing.assert_frame_equal(capped.observations, result.observations)
+    pd.testing.assert_frame_equal(capped.rejected_records, result.rejected_records)
+
+
+def test_a_capped_file_counts_lines_only_up_to_the_last_row_read(tmp_path):
+    (tmp_path / "hr.csv").write_text("t,id,bpm\n2000-01-01T00:00:00Z,1,60\n\n2000-01-01T00:01:00Z,1,61\n\n"
+                                     "2000-01-01T00:02:00Z,1,62\n")
+    cfg = {"source": "capped", "version": "1", "temporal": {"output_timezone": "UTC"},
+           "tables": [{"name": "hr", "files": {"path": "hr.csv"}, "participant_id": {"from": "column", "column": "id"},
+                       "timestamp": {"column": "t", "format": "ISO8601"},
+                       "observations": [{"stream_id": "hr", "concept": "heart_rate", "column": "bpm", "unit": "/min"}]}]}
+    stats = ingest_source(SourceConfig.from_mapping(cfg), tmp_path, syn.concepts(), max_rows=2).file_stats.iloc[0]
+    assert (stats["n_records"], stats["n_physical_lines"], stats["n_blank_lines"]) == (2, 4, 1)

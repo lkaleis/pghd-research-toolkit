@@ -300,8 +300,10 @@ def _same(a: pd.Series, b: pd.Series) -> pd.Series:
 
 # =========================================================================== engine
 class _Engine:
-    def __init__(self, config: SourceConfig, data_root: Path, concepts: ConceptRegistry, clock):
+    def __init__(self, config: SourceConfig, data_root: Path, concepts: ConceptRegistry, clock,
+                 max_rows: int | None = None):
         self.cfg = config
+        self.max_rows = max_rows  # data rows read per file; None reads them all
         self.data_root = Path(data_root).resolve()
         self.concepts = concepts
         self.tz = config.temporal.output_timezone
@@ -500,12 +502,16 @@ class _Engine:
                     continue
                 if len(rec) > len(names):
                     overlong.append((start, rec))
+                    if self.max_rows is not None and len(records) + len(overlong) == self.max_rows:
+                        break
                     continue
                 if len(rec) < len(names):
                     padded += 1
                     rec = rec + [""] * (len(names) - len(rec))
                 records.append(rec)
                 lines.append(start)
+                if self.max_rows is not None and len(records) + len(overlong) == self.max_rows:
+                    break  # stop before reading further lines, so line counts end at this row
             n_lines = skipped + reader.line_num
         df = pd.DataFrame(records, columns=names, dtype=object)
         na = set(t.read.na_values)
@@ -523,7 +529,7 @@ class _Engine:
     def _read_xlsx(self, t: TableSpec, path: Path, rel: str) -> _ParsedFile:
         from .xlsx import XlsxError, read_worksheet
         try:
-            data = read_worksheet(path, t.read, _dedupe_header)
+            data = read_worksheet(path, t.read, _dedupe_header, max_rows=self.max_rows)
         except XlsxError as exc:
             raise IngestError(f"{rel}: {exc}") from exc
         df = pd.DataFrame(data["records"], columns=data["names"], dtype=object)
@@ -1178,9 +1184,15 @@ def validate_result(result: IngestResult) -> None:
 
 
 def ingest_source(config: SourceConfig, data_root: str | Path, concepts: ConceptRegistry,
-                  clock=_utc_now) -> IngestResult:
-    """Ingest a source described by ``config`` from files under ``data_root``."""
-    return _Engine(config, Path(data_root), concepts, clock).run()
+                  clock=_utc_now, max_rows: int | None = None) -> IngestResult:
+    """Ingest a source described by ``config`` from files under ``data_root``.
+
+    ``max_rows`` reads only the first that many data rows of each file (blank lines are not counted), e.g. for the
+    trial run of ``pghd-ready new-source``; without it every row is read.
+    """
+    if max_rows is not None and max_rows < 1:
+        raise ValueError("max_rows must be at least 1.")
+    return _Engine(config, Path(data_root), concepts, clock, max_rows).run()
 
 
 OUTPUT_FILES = (

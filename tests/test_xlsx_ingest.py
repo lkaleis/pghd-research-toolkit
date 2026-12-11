@@ -327,3 +327,12 @@ def test_transform_diagnostics_and_removal_rejections_keep_sheet(tmp_path):
     removed = result.rejected_records.query("reason == 'removed_by_transform'")
     assert removed.source_sheet.tolist() == ["Readings"]
     assert removed.source_row.tolist() == [3]
+
+
+def test_a_row_limit_reads_only_the_first_worksheet_rows(tmp_path):
+    rows = [[f"00{i}", datetime(2024, 1, 1, 12, i), 60 + i, "", 70, "text"] for i in range(1, 4)]
+    _write(tmp_path, {"Readings": [HEADER, *rows]})
+    capped = ingest_source(SourceConfig.from_mapping(_config()), tmp_path, syn.concepts(), max_rows=2)
+    assert capped.file_stats["n_records"].tolist() == [2]
+    assert capped.file_stats["n_physical_lines"].tolist() == [3]  # the header and the two rows read
+    assert sorted(capped.observations["value"]) == [61, 62]
