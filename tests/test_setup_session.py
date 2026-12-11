@@ -198,6 +198,134 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
         session.to_yaml()
 
 
+# ---------------------------------------------------------------------------- skipped columns and study concepts
+def test_skipped_columns_are_recorded_and_the_configuration_still_ingests(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "map_column:Glucose": "skip"})
+    table = session.to_mapping()["tables"][0]
+    assert table["skipped"] == {"columns": ["Glucose"]}
+    result = ingest_source(SourceConfig.from_mapping(session.to_mapping()), source_file.parent, concepts)
+    assert set(result.observations["stream_id"]) == {"hr"}
+
+
+def test_skipped_types_of_a_long_export_are_recorded(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, LONG_CSV, name="long.csv"), concepts)
+    run(session, LONG)
+    assert session.to_mapping()["tables"][0]["skipped"] == {"types": ["note"]}
+
+
+BREATHING_CSV = ("participant,time,HR,Breathing Rate\n1,2024-03-01 08:00:00,72,14\n"
+                 "1,2024-03-01 08:05:00,75,15\n2,2024-03-01 08:00:00,70,13\n")
+HR_ONLY = {"timezone": "local", "map_column:HR": "heart_rate", "unit:HR": "/min"}
+NEW_BREATHING = {**HR_ONLY, "map_column:Breathing Rate": "new",
+                 "map_column_study_description:Breathing Rate": "Breaths per minute, from the wrist sensor",
+                 "map_column_study_unit:Breathing Rate": "/min",
+                 "map_column_study_domains:Breathing Rate": "physiological"}
+
+
+def test_the_closest_existing_concepts_are_shown_before_a_new_one_is_made(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, BREATHING_CSV), concepts)
+    asked = {q.key: q for q in run(session, {**HR_ONLY, "map_column:Breathing Rate": "skip"})}
+    question = asked["map_column:Breathing Rate"]
+    assert question.suggestion is None
+    assert "Closest existing concepts: heart_rate" in question.help and f"'new'" in question.help
+
+
+def test_a_study_concept_is_defined_saved_separately_and_ingests(tmp_path, concepts):
+    path = _write(tmp_path, BREATHING_CSV)
+    session = SetupSession.start(path, concepts)
+    asked = {q.key: q for q in run(session, NEW_BREATHING)}
+    assert asked["map_column_study_id:Breathing Rate"].suggestion == "breathing_rate"
+    assert asked["map_column_study_value_type:Breathing Rate"].suggestion == "numeric"  # every sample is a number
+    assert asked["unit:Breathing Rate"].suggestion == "/min"
+    assert "heart_rate" in asked["map_column_study_id:Breathing Rate"].help  # the near matches, once more
+    registry = session.study_registry()
+    assert registry == {"concepts": {"breathing_rate": {
+        "kind": "observation", "value_type": "numeric", "description": "Breaths per minute, from the wrist sensor",
+        "canonical_unit": "/min", "domains": ["physiological"]}}}
+    study_file = tmp_path / "s.concepts.yaml"
+    study_file.write_text(yaml.safe_dump(registry), encoding="utf-8")
+    merged = ConceptRegistry.from_yaml_files([*syn.CONCEPT_FILES, study_file])  # no conflict with shared concepts
+    result = ingest_source(SourceConfig.from_mapping(session.to_mapping()), tmp_path, merged)
+    assert sorted(result.observations["stream_id"].unique()) == ["breathing_rate", "hr"]
+
+
+@pytest.mark.parametrize("key,answer,match", [
+    ("map_column_study_id:Breathing Rate", "heart_rate", "already exists"),
+    ("map_column_study_id:Breathing Rate", "Breathing Rate", "lowercase"),
+    ("map_column_study_value_type:Breathing Rate", "number", "numeric or ordinal"),
+    ("map_column_study_unit:Breathing Rate", "breaths", "not a unit the toolkit knows"),
+    ("map_column_study_domains:Breathing Rate", "respiratory", "unknown domain"),
+])
+def test_a_study_concept_must_pass_the_same_checks_as_shared_concepts(tmp_path, concepts, key, answer, match):
+    session = SetupSession.start(_write(tmp_path, BREATHING_CSV), concepts)
+    with pytest.raises(AnswerError, match=match):
+        run(session, {**NEW_BREATHING, key: answer})
+
+
+def test_a_study_concept_for_participant_facts_has_no_unit(tmp_path, concepts):
+    path = _write(tmp_path, "subject,Handedness\n1,left\n2,right\n")
+    session = SetupSession.start(path, concepts)
+    asked = [q.id for q in run(session, {"table_kind": "participants", "map_column:Handedness": "new",
+                                         "map_column_study_description:Handedness": "Dominant hand, self-reported"})]
+    assert not any(a.startswith(("unit:", "map_column_study_unit:")) for a in asked)
+    assert session.study_registry()["concepts"]["handedness"] == {
+        "kind": "attribute", "value_type": "categorical", "description": "Dominant hand, self-reported"}
+    assert session.to_mapping()["tables"][0]["attributes"][0]["concept"] == "handedness"
+
+
+def test_an_ordinal_study_concept_for_readings_has_no_unit_and_ingests(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,HR,Mood\n1,2024-03-01 08:00:00,72,3\n1,2024-03-01 08:05:00,75,4\n")
+    session = SetupSession.start(path, concepts)
+    asked = [q.key for q in run(session, {**HR_ONLY, "map_column:Mood": "New",  # any capitalisation
+                                          "map_column_study_value_type:Mood": "ordinal",
+                                          "map_column_study_description:Mood": "Mood from 1 (low) to 5 (high)"})]
+    assert "map_column_study_unit:Mood" not in asked and "unit:Mood" not in asked
+    assert session.trial_run().problem is None
+
+
+def test_readings_cannot_get_a_categorical_study_concept(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,HR,Posture\n1,2024-03-01 08:00:00,72,sit\n1,2024-03-01 08:05:00,75,lie\n")
+    session = SetupSession.start(path, concepts)
+    asked = {q.key: q for q in run(session, {**HR_ONLY, "map_column:Posture": "new",
+                                             "map_column_study_description:Posture": "Body posture",
+                                             "map_column_study_value_type:Posture": "ordinal"})}
+    question = asked["map_column_study_value_type:Posture"]
+    assert question.choices == ("numeric", "ordinal") and question.suggestion is None
+    session.go_back("map_column_study_value_type:Posture")
+    with pytest.raises(AnswerError, match="not supported for readings"):
+        session.answer("categorical")
+
+
+def test_near_matches_include_study_concepts_and_leave_out_unrelated_ones(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,Breathing Rate,Breathing Rate Night,Handedness\n"
+                            "1,2024-03-01 08:00:00,14,12,left\n1,2024-03-01 08:05:00,15,11,left\n")
+    session = SetupSession.start(path, concepts)
+    asked = {q.key: q for q in run(session, {
+        "timezone": "local", "map_column:Breathing Rate": "new",
+        "map_column_study_description:Breathing Rate": "Breaths per minute",
+        "map_column_study_unit:Breathing Rate": "/min", "unit:Breathing Rate": "/min",
+        "map_column:Breathing Rate Night": "breathing_rate", "unit:Breathing Rate Night": "/min",
+        "map_column:Handedness": "skip"})}
+    assert "breathing_rate (Breaths per minute)" in asked["map_column:Breathing Rate Night"].help
+    assert "No existing concept looks close" in asked["map_column:Handedness"].help
+
+
+def test_a_study_concept_survives_a_draft(tmp_path, concepts):
+    path = _write(tmp_path, BREATHING_CSV)
+    session = SetupSession.start(path, concepts)
+    run(session, {**NEW_BREATHING, "timezone": OPEN})
+    resumed = SetupSession.resume(path, concepts, _save_draft(tmp_path, session))
+    run(resumed, {"timezone": "local"})
+    assert "breathing_rate" in resumed.study_registry()["concepts"]
+
+
+def test_without_study_concepts_there_is_no_study_registry(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, BASIC)
+    assert session.study_registry() is None
+
+
 # ---------------------------------------------------------------------------- going back
 TWO_TIMES = ("participant,time,logged,HR\n"
              "1,2024-03-01 08:00:00,01/03/2024 08:01,72\n"
@@ -555,6 +683,37 @@ def test_command_goes_back_after_a_trial_run(tmp_path, source_file, monkeypatch,
     saved = yaml.safe_load((tmp_path / "configs" / "sources" / "readings.yaml").read_text(encoding="utf-8"))
     assert saved["tables"][0]["timestamp"]["assume_timezone"] == "Europe/Berlin"
     assert [o["concept"] for o in saved["tables"][0]["observations"]] == ["heart_rate", "glucose_interstitial"]
+
+
+def _typed(path, scripted):
+    """The lines an analyst types for ``scripted`` answers (see run)."""
+    session, lines = SetupSession.start(path, ConceptRegistry.from_yaml_files(syn.CONCEPT_FILES)), []
+    while session.question is not None:
+        q = session.question
+        lines.append(scripted.get(q.key, "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], "")))
+        session.answer(lines[-1])
+    return lines
+
+
+def test_command_saves_a_study_registry_next_to_the_configuration(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    path = _write(tmp_path, BREATHING_CSV)
+    concept_args = ["--concepts", *map(str, syn.CONCEPT_FILES)]
+    (tmp_path / "configs" / "sources").mkdir(parents=True)
+    taken = tmp_path / "configs" / "sources" / "taken.concepts.yaml"
+    taken.write_text("concepts: {}\n", encoding="utf-8")
+    lines = [*_typed(path, NEW_BREATHING), "no", "configs/sources/taken.yaml", ""]  # a registry there is never replaced
+    assert _new_source(monkeypatch, lines, str(path), *concept_args) == 0
+    out = capsys.readouterr().out
+    assert "taken.concepts.yaml already exists" in out
+    registry = tmp_path / "configs" / "sources" / "s.concepts.yaml"
+    assert "breathing_rate" in yaml.safe_load(registry.read_text(encoding="utf-8"))["concepts"]
+    assert taken.read_text(encoding="utf-8") == "concepts: {}\n"
+    assert f"configs/sources/s.concepts.yaml" in out.split("ingest with:")[1]
+    assert cli.main(["ingest", "--source", "configs/sources/s.yaml", *concept_args, str(registry),
+                     "--data-root", str(tmp_path), "--out", str(tmp_path / "out")]) == 0
+    for shared in syn.CONCEPT_FILES:  # the shared and condition registries are never written to
+        assert "breathing_rate" not in shared.read_text(encoding="utf-8")
 
 
 def test_command_saves_nothing_when_input_ends_early(tmp_path, source_file, monkeypatch, capsys):

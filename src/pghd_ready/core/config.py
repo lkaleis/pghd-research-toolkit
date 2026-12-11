@@ -487,11 +487,14 @@ class TableSpec:
     observations: tuple[ObservationSpec, ...]
     events: tuple[EventSpec, ...]
     attributes: tuple[AttributeSpec, ...]
+    # Recorded only, so readers see what the analyst left out; ingestion ignores both.
+    skipped_columns: tuple[str, ...] = ()
+    skipped_types: tuple[str, ...] = ()  # type values of a long export
 
     @classmethod
     def parse(cls, where: str, spec: Mapping[str, Any]) -> "TableSpec":
         _check_keys(where, spec, {"name", "files", "participant_id", "read", "timestamp", "observations", "events",
-                                  "attributes"}, {"name", "files", "participant_id"})
+                                  "attributes", "skipped"}, {"name", "files", "participant_id"})
         w = f"{where}[{spec['name']}]"
         files = spec["files"]
         _check_keys(f"{w}.files", files, {"glob", "path", "exclude"})
@@ -514,8 +517,25 @@ class TableSpec:
             name=spec["name"], glob=files.get("glob"), path=files.get("path"), exclude=tuple(exclude),
             participant_id=ParticipantIdSpec.parse(f"{w}.participant_id", spec["participant_id"]),
             read=ReadSpec.parse(f"{w}.read", spec.get("read")), timestamp=ts,
-            observations=obs, events=evs, attributes=atts,
+            observations=obs, events=evs, attributes=atts, **_skipped(f"{w}.skipped", spec.get("skipped")),
         )
+
+
+def _skipped(where: str, spec: Any) -> dict[str, tuple[str, ...]]:
+    """The columns and long-export type values an analyst chose to leave out."""
+    if spec is None:
+        return {}
+    if not isinstance(spec, Mapping):
+        raise ConfigError(f"{where}: expected 'columns' and/or 'types', each a list of names.")
+    _check_keys(where, spec, {"columns", "types"})
+    out = {}
+    for key in ("columns", "types"):
+        names = spec.get(key) or []
+        if isinstance(names, str) or not isinstance(names, (list, tuple)) or not all(
+                isinstance(n, str) and n.strip() for n in names):
+            raise ConfigError(f"{where}.{key}: expected a list of non-empty names.")
+        out[f"skipped_{key}"] = tuple(names)
+    return out
 
 
 @dataclass(frozen=True)
