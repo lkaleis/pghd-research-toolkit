@@ -198,6 +198,87 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
         session.to_yaml()
 
 
+# ---------------------------------------------------------------------------- going back
+TWO_TIMES = ("participant,time,logged,HR\n"
+             "1,2024-03-01 08:00:00,01/03/2024 08:01,72\n"
+             "1,2024-03-01 08:05:00,01/03/2024 08:06,75\n")
+
+
+def test_going_back_re_asks_dependent_questions_and_keeps_the_rest(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, TWO_TIMES), concepts)
+    run(session, {**BASIC, "map_column:logged": "skip"})
+    assert session.to_mapping()["tables"][0]["timestamp"]["column"] == ["time"]
+    session.go_back("timestamp_column")
+    assert session.question.id == "timestamp_column"
+    assert "time" in session.take_note("timestamp_column")  # the earlier answer is shown
+    asked = [q.id for q in run(session, {"timestamp_column": "logged", "timestamp_format": "%d/%m/%Y %H:%M",
+                                         "timezone": "local", "map_column:time": "skip"})]
+    # its format, the timezone (it shows other times now) and the freed column
+    assert asked == ["timestamp_column", "timestamp_format", "timezone", "map_column:time"]
+    table = session.to_mapping()["tables"][0]
+    assert table["timestamp"] == {"column": ["logged"], "format": "%d/%m/%Y %H:%M"}
+    assert [o["concept"] for o in table["observations"]] == ["heart_rate"]  # unrelated answers kept
+    assert session.answers["source_name"] == "s"
+
+
+def test_giving_the_same_answer_again_keeps_everything(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, BASIC)
+    finished = session.to_mapping()
+    session.go_back("participant_id_column")
+    session.answer("participant")
+    assert session.question is None and session.to_mapping() == finished
+
+
+def test_a_changed_answer_re_asks_questions_whose_wording_depends_on_it(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": "Europe/Berlin", "timezone_documented": "no", "timezone_rationale": "one site"})
+    session.go_back("timezone")
+    session.answer("Europe/Paris")
+    assert session.question.id == "timezone_documented"  # "Is the timezone Europe/Paris documented ...?"
+    assert "no" in session.take_note("timezone_documented")
+
+
+def test_only_an_earlier_question_can_be_gone_back_to(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    session.answer("")
+    with pytest.raises(AnswerError, match="not an earlier question"):
+        session.go_back("timezone")
+    assert [a.key for a in session.answered()] == ["source_name"]
+
+
+def test_a_draft_saved_after_going_back_asks_the_later_questions_again(tmp_path, source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": "Europe/Berlin", "timezone_documented": "no", "timezone_rationale": "one site"})
+    session.go_back("timezone")
+    assert "timezone_documented" not in session.to_draft_mapping()["draft"]["answers"]
+    resumed = SetupSession.resume(source_file, concepts, _save_draft(tmp_path, session))
+    resumed.answer("Europe/Paris")
+    assert resumed.question.id == "timezone_documented"
+
+
+def test_changing_the_value_column_of_a_long_export_re_asks_units(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,type,value,value_mmol\n1,2024-03-01 08:00:00,glucose,101,5.6\n"
+                            "1,2024-03-01 08:05:00,glucose,99,5.5\n", name="long.csv")
+    session = SetupSession.start(path, concepts)
+    run(session, {"timezone": "local", "long_type_column": "type", "long_value_column": "value",
+                  "map_column:type=glucose": "glucose_interstitial", "unit:type=glucose": "mg/dL"})
+    session.go_back("long_value_column")
+    asked = [q.id for q in run(session, {"long_value_column": "value_mmol", "map_column:type=glucose":
+                                         "glucose_interstitial", "unit:type=glucose": "mmol/L"})]
+    assert "unit:type=glucose" in asked
+    assert session.to_mapping()["tables"][0]["observations"][0]["unit"] == "mmol/L"
+
+
+def test_a_question_left_open_can_be_gone_back_to(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    run(session, {**BASIC, "timezone": OPEN})
+    assert ("timezone", "Which timezone are these times in?", None, None) in session.answered()
+    session.go_back("timezone")
+    session.answer("local")
+    assert session.question is None and not session.left_open
+
+
 # ---------------------------------------------------------------------------- trial run
 def _files(root):
     return sorted((p.relative_to(root).as_posix(), p.stat().st_mtime_ns) for p in root.rglob("*"))
@@ -323,7 +404,7 @@ def test_an_earlier_answer_that_no_longer_fits_is_asked_again(tmp_path, source_f
     path.write_text(yaml.safe_dump(draft), encoding="utf-8")
     resumed = SetupSession.resume(source_file, concepts, path)
     assert resumed.question.id == "timestamp_format"
-    assert "None of the sample values" in resumed.resume_notes["timestamp_format"]
+    assert "None of the sample values" in resumed.take_note("timestamp_format")
 
 
 def test_answers_added_to_a_draft_by_hand_are_used(tmp_path, source_file, concepts):
@@ -381,7 +462,7 @@ def _new_source(monkeypatch, lines, *args):
 def test_command_saves_a_configuration_that_ingests(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     concept_args = ["--concepts", *map(str, syn.CONCEPT_FILES)]
-    assert _new_source(monkeypatch, ANSWERS + ["", ""], str(source_file), *concept_args) == 0  # trial run, save
+    assert _new_source(monkeypatch, ANSWERS + ["", "", ""], str(source_file), *concept_args) == 0  # trial, save, where
     saved = tmp_path / "configs" / "sources" / "readings.yaml"
     assert saved.is_file()
     out = capsys.readouterr().out
@@ -454,6 +535,26 @@ def test_resuming_never_overwrites_another_existing_file(tmp_path, source_file, 
     assert existing.read_text(encoding="utf-8") == "original\n"
     assert "already exists" in capsys.readouterr().out
     assert "tables" in yaml.safe_load((tmp_path / "new.yaml").read_text())
+
+
+def test_command_goes_back_to_an_earlier_question(tmp_path, source_file, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    lines = ["my_study", "", "back", "1", "", *ANSWERS[1:], "no", ""]  # rename, then go back to question 1
+    assert _new_source(monkeypatch, lines, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
+    out = capsys.readouterr().out
+    assert "1. Name for this data source -> my_study" in out and "Your earlier answer was 'my_study'" in out
+    assert (tmp_path / "configs" / "sources" / "readings.yaml").is_file()
+
+
+def test_command_goes_back_after_a_trial_run(tmp_path, source_file, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    lines = [*ANSWERS, "", "back", "7", "Europe/Berlin", "no", "one site", "no", ""]  # trial, then the timezone
+    assert _new_source(monkeypatch, lines, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
+    out = capsys.readouterr().out
+    assert "6 readings" in out and "7. Which timezone are these times in? -> local" in out
+    saved = yaml.safe_load((tmp_path / "configs" / "sources" / "readings.yaml").read_text(encoding="utf-8"))
+    assert saved["tables"][0]["timestamp"]["assume_timezone"] == "Europe/Berlin"
+    assert [o["concept"] for o in saved["tables"][0]["observations"]] == ["heart_rate", "glucose_interstitial"]
 
 
 def test_command_saves_nothing_when_input_ends_early(tmp_path, source_file, monkeypatch, capsys):

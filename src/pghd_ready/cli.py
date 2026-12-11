@@ -69,7 +69,8 @@ def _agree(args: argparse.Namespace) -> int:
     return 0
 
 
-LATER, SAVE = "later", "save"  # typed at any question: leave it open; save a draft and stop
+LATER, SAVE, BACK = "later", "save", "back"  # typed at any question: leave it open; save a draft; change an answer
+CANCEL = "cancel"  # typed when choosing which answer to change
 
 
 def _ask(question, note: str | None = None) -> str:
@@ -121,26 +122,34 @@ def _new_source(args: argparse.Namespace) -> int:
         print(f"Resuming the draft {args.resume}: {len(session.answers)} earlier answers are kept.")
     print(f"Concepts are taken from: {', '.join(map(str, args.concepts))}")
     print("Sample values are shown on screen to help you; the saved file contains only column names and answers.")
-    print(f"Type '{LATER}' to leave a question open for now, or '{SAVE}' to save a draft and stop.")
+    print(f"Type '{LATER}' to leave a question open for now, '{BACK}' to change an earlier answer, or '{SAVE}' to "
+          "save a draft and stop.")
     try:
-        while session.question is not None:
-            question = session.question
-            typed = _ask(question, session.take_resume_note(question.key))
-            if typed.strip() == SAVE:
+        while True:
+            stopped = False
+            while session.question is not None:
+                question = session.question
+                typed = _ask(question, session.take_note(question.key))
+                if typed.strip() == SAVE:
+                    stopped = True
+                    break
+                if typed.strip() == BACK:
+                    _go_back(session)
+                    continue
+                try:
+                    if typed.strip() == LATER:
+                        session.leave_open()
+                    else:
+                        session.answer(typed)
+                except AnswerError as exc:
+                    print(f"  Not accepted: {exc}")
+            if stopped or session.open_questions() or not _offer_trial_run(session):
                 break
-            try:
-                if typed.strip() == LATER:
-                    session.leave_open()
-                else:
-                    session.answer(typed)
-            except AnswerError as exc:
-                print(f"  Not accepted: {exc}")
+            _go_back(session)
         draft = bool(session.open_questions())
         if draft:
             listed = "\n".join(f"  - {prompt}" for prompt in session.open_questions().values())
             print(f"\n{len(session.open_questions())} open question(s); they are saved in a draft:\n{listed}")
-        else:
-            _offer_trial_run(session)
         out = args.out
         while out is None:
             name = session.answers.get("source_name") or snake(session.name)
@@ -177,19 +186,50 @@ def _new_source(args: argparse.Namespace) -> int:
     return 0
 
 
-def _offer_trial_run(session) -> None:
-    """Ask whether to try the finished configuration on the first rows of each file, and show what it found."""
+def _choose(prompt: str, choices: tuple[str, ...], default: str) -> str:
+    """Ask until one of ``choices`` is typed; Enter gives ``default``."""
+    while True:
+        print(f"\n{prompt}\n  Suggested: {default}  (press Enter to accept)")
+        typed = input("> ").strip() or default
+        if typed in choices:
+            return typed
+        print(f"  Not accepted: Please answer {' or '.join(choices)}.")
+
+
+def _offer_trial_run(session) -> bool:
+    """Offer a trial run of the finished configuration and show what it found. True if the analyst then wants to
+    go back and change an answer."""
     from .core.setup_session import TRIAL_ROWS
 
-    while True:
-        print(f"\nEvery question is answered. Run a trial run on the first {TRIAL_ROWS} rows of each file? "
-              "It saves nothing. (yes/no)\n  Suggested: yes  (press Enter to accept)")
-        typed = input("> ").strip() or "yes"
-        if typed in ("yes", "no"):
-            break
-        print("  Not accepted: Please answer yes or no.")
+    typed = _choose(f"Every question is answered. Run a trial run on the first {TRIAL_ROWS} rows of each file? "
+                    f"It saves nothing. (yes/no, or '{BACK}' to change an answer)", ("yes", "no", BACK), "yes")
     if typed == "yes":
         print(session.trial_run().text())
+        typed = _choose(f"Save now, or go back to change an answer? ({SAVE}/{BACK})", (SAVE, BACK), SAVE)
+    return typed == BACK
+
+
+def _go_back(session) -> None:
+    """List the answered questions and ask the chosen one again."""
+    answered = session.answered()
+    if not answered:
+        print("  Nothing has been answered yet.")
+        return
+    print("\nAnswers so far:")
+    for n, a in enumerate(answered, 1):
+        shown = "(left open)" if a.value is None else a.value or "(none)"
+        print(f"  {n}. {f'[table {a.table}] ' if a.table else ''}{a.prompt} -> {shown}")
+    last = str(len(answered))
+    while True:
+        print(f"Which question do you want to change? Enter its number (press Enter for {last}, the last one), "
+              f"or '{CANCEL}' to change nothing.")
+        typed = input("> ").strip() or last
+        if typed == CANCEL:
+            return
+        if typed.isdigit() and 1 <= int(typed) <= len(answered):
+            break
+        print(f"  Not accepted: Enter a number from 1 to {last}.")
+    session.go_back(answered[int(typed) - 1].key)
 
 
 def _write_new(path: Path, text: str, replace: bool) -> None:
