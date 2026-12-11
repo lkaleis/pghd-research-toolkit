@@ -13,6 +13,7 @@ are never written into the rendered configuration.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 import pandas as pd
 import yaml
 
-from .concepts import ConceptError, ConceptKind, ConceptRegistry
+from .concepts import ConceptError, ConceptKind, ConceptRegistry, ValueType
 from .units import is_known_unit
 from .source_inspection import inspect_source
 
@@ -39,6 +40,8 @@ TIMESTAMP_FORMATS = (
     "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "ISO8601",
 )
 OFFSETS, LOCAL = "offset", "local"
+YES_NO = ("yes", "no")
+ORIGINS = ("native", "interpolated", "unknown")
 SKIP = "skip"
 # Common ways a unit is written in a header, mapped to the toolkit's UCUM codes (case-insensitive).
 # Used only to suggest a unit, which the analyst confirms; never applied to values.
@@ -78,6 +81,14 @@ class Question:
     choices: tuple[str, ...] = ()
     optional: bool = False  # the column can be left out: 'skip', or Enter when nothing is suggested
     suggestion_detail: str | None = None  # explains the suggestion, e.g. the suggested concept's description
+
+
+def follow_up(key: str, part: str) -> str:
+    """Id of a follow-up question; the column name stays last so it can never collide, e.g.
+    follow_up('scale:LDL', 'evidence') == 'scale_evidence:LDL' and follow_up('timezone', 'evidence') ==
+    'timezone_evidence'."""
+    kind, sep, col = key.partition(":")
+    return f"{kind}_{part}{sep}{col}"
 
 
 def snake(text: str) -> str:
@@ -207,16 +218,13 @@ class SetupSession:
             f"such as Europe/Berlin, or '{LOCAL}' to keep them as local clock time without a timezone. "
             "A sample cannot reveal this, so nothing is suggested.", samples=self._shown(ts_col))
         if a.get("timezone") not in (None, OFFSETS, LOCAL):
-            yield Question(
-                "timezone_documented", f"Is the timezone {a['timezone']} documented by the data provider? (yes/no)",
-                "Answer yes if a data dictionary, paper or the provider states it; no if it is your assumption.",
-                choices=("yes", "no"))
-            if a.get("timezone_documented") == "yes":
-                yield Question("timezone_evidence", "Where is the timezone documented?",
-                               "For example: data dictionary, section 'Timestamps'.")
-            elif a.get("timezone_documented") == "no":
-                yield Question("timezone_rationale", "Why do you assume this timezone?",
-                               "For example: all participants were recruited at one site in Berlin.")
+            yield from self._basis_questions(
+                "timezone", f"the timezone {a['timezone']}", "data dictionary, section 'Timestamps'",
+                "all participants were recruited at one site in Berlin")
+        yield Question(
+            "date_shifted", "Were the dates shifted, e.g. moved by a random number of days to protect privacy? "
+            "(yes/no)", "Shifted dates are not real calendar dates, so weekdays and seasons cannot be analysed. "
+            "A sample cannot reveal this, so nothing is suggested.", choices=YES_NO)
         for col in self._measurement_columns():
             suggested = self._suggest_concept(col)
             yield Question(
@@ -236,6 +244,57 @@ class SetupSession:
                     "other units are converted when a conversion is defined.",
                     suggestion=unit, samples=self._shown(col),
                     suggestion_detail="stated in the column name" if unit else None)
+                if f"unit:{col}" in a:
+                    yield from self._detail_questions(col, a[f"unit:{col}"])
+            elif concept:
+                yield from self._detail_questions(col, None)
+
+    def _detail_questions(self, col: str, unit: str | None):
+        """Always-asked details of one mapped column; nothing here is ever suggested."""
+        a = self.answers
+        if unit is not None:
+            yield Question(
+                f"scale:{col}", f"Are the values in '{col}' scaled? Enter the factor that turns them into {unit}, "
+                "or press Enter if they are not scaled.",
+                "For example 0.1 for a column 'Activity x10' that stores MET multiplied by 10.",
+                samples=self._shown(col), optional=True)
+            if a.get(f"scale:{col}"):
+                yield from self._basis_questions(
+                    f"scale:{col}", f"the scale factor {a[f'scale:{col}']}", "data dictionary, column 'Activity x10'",
+                    "the column name says x10")
+        yield Question(
+            f"error_codes:{col}", f"Does the source document error codes for '{col}'? Enter them separated by "
+            "commas, or press Enter if there are none.",
+            "For example 999 if the data dictionary says 999 means 'calculation error'. Such values are flagged "
+            "and left empty; the original stays in raw_value.", samples=self._shown(col), optional=True)
+        if a.get(f"error_codes:{col}"):
+            yield Question(follow_up(f"error_codes:{col}", "evidence"), "Where are these error codes documented?",
+                           "Error codes are only applied when documented, e.g. data dictionary, section 'LDL'.")
+        yield Question(
+            f"sampling_origin:{col}", f"Were the readings in '{col}' recorded as measured (native), filled in between "
+            "real readings (interpolated), or is this unknown?",
+            "Answer native, interpolated or unknown. Unknown is recorded honestly as unknown.", choices=ORIGINS)
+        if a.get(f"sampling_origin:{col}") in ("native", "interpolated"):
+            yield from self._basis_questions(
+                f"sampling_origin:{col}", f"that the readings are {a[f'sampling_origin:{col}']}",
+                "device manual, section 'Export'", "the device exports each reading as it is taken")
+        yield Question(
+            f"required:{col}", f"Must every file contain the column '{col}'? (yes/no)",
+            "Answer yes to stop ingestion when a file lacks it, no to continue without it.", choices=YES_NO)
+
+    def _basis_questions(self, key: str, what: str, evidence_example: str, rationale_example: str):
+        """Is <what> documented? Then where (documented), or why it is assumed (assumption)."""
+        documented = follow_up(key, "documented")
+        yield Question(
+            documented, f"Is {what} documented by the data provider? (yes/no)",
+            "Answer yes if a data dictionary, paper or the provider states it; no if it is your assumption.",
+            choices=YES_NO)
+        if self.answers.get(documented) == "yes":
+            yield Question(follow_up(key, "evidence"), f"Where is {what} documented?",
+                           f"For example: {evidence_example}.")
+        elif self.answers.get(documented) == "no":
+            yield Question(follow_up(key, "rationale"), f"Why do you assume {what}?",
+                           f"For example: {rationale_example}.")
 
     def _validate(self, q: Question, value: str) -> None:
         if q.id == "source_name" and not re.fullmatch(_SOURCE_NAME_RE, value):
@@ -250,8 +309,20 @@ class SetupSession:
                 raise AnswerError(f"None of the sample values match '{value}'.")
         if q.id == "timezone":
             self._validate_timezone(value)
-        if q.id == "timezone_documented" and value not in q.choices:
+        if q.choices == YES_NO and value not in YES_NO:
             raise AnswerError("Please answer yes or no.")
+        if q.choices == ORIGINS and value not in ORIGINS:
+            raise AnswerError("Please answer native, interpolated or unknown.")
+        kind = q.id.split(":")[0]
+        if kind == "scale" and value:
+            try:
+                factor = float(value)
+            except ValueError as exc:
+                raise AnswerError(f"'{value}' is not a number; enter a positive factor such as 0.1.") from exc
+            if not (math.isfinite(factor) and factor > 0):
+                raise AnswerError("The factor must be a positive number, such as 0.1.")
+        if kind == "error_codes" and value:
+            self._error_codes(q.id.split(":", 1)[1], value)
         if q.id.startswith("map_column:") and value:
             if value not in self.concepts or self.concepts.get(value).kind is not ConceptKind.OBSERVATION:
                 raise AnswerError(f"'{value}' is not a known measurement concept.")
@@ -260,6 +331,25 @@ class SetupSession:
         if q.id.startswith("map_column:") and not value and q.id == f"map_column:{self._measurement_columns()[-1]}":
             if not any(self.answers.get(f"map_column:{c}") for c in self._measurement_columns()[:-1]):
                 raise AnswerError("Map at least one column to a concept; otherwise there is nothing to ingest.")
+
+    def _error_codes(self, col: str, text: str) -> list:
+        """Codes from a comma-separated answer; numbers for numeric or ordinal concepts."""
+        codes = [c.strip() for c in text.split(",") if c.strip()]
+        if not codes:
+            raise AnswerError("Enter at least one error code, or press Enter if there are none.")
+        concept = self.concepts.get(self.answers[f"map_column:{col}"])
+        if concept.value_type is ValueType.CATEGORICAL:
+            return codes
+        numbers = []
+        for code in codes:
+            try:
+                number = float(code)
+            except ValueError:
+                number = math.nan
+            if not math.isfinite(number):
+                raise AnswerError(f"'{code}' is not a number; error codes for {concept.id} must be numbers.")
+            numbers.append(int(number) if number.is_integer() else number)
+        return numbers
 
     def _validate_unit(self, concept_id: str, unit: str) -> None:
         if not is_known_unit(unit):
@@ -379,16 +469,12 @@ class SetupSession:
         a = self.answers
         tz = a["timezone"]
         timestamp: dict[str, Any] = {"column": [a["timestamp_column"]], "format": a["timestamp_format"]}
-        annotations: dict[str, Any] = {}
+        assumptions: dict[str, Any] = {}
+        flags: dict[str, Any] = {}
         if tz not in (OFFSETS, LOCAL):
             timestamp["assume_timezone"] = tz
-            if a["timezone_documented"] == "yes":
-                timestamp.update(basis="documented", evidence=a["timezone_evidence"])
-            else:
-                timestamp.update(basis="assumption", assumption_ids=[TIMEZONE_ASSUMPTION_ID])
-                annotations = {"assumptions": {TIMEZONE_ASSUMPTION_ID: {
-                    "statement": f"Timestamps are local clock time in {tz}.",
-                    "rationale": a["timezone_rationale"]}}}
+            timestamp.update(self._basis("timezone", TIMEZONE_ASSUMPTION_ID,
+                                         f"Timestamps are local clock time in {tz}.", assumptions))
         observations, stream_ids = [], set()
         for col in self._measurement_columns():
             concept = a.get(f"map_column:{col}")
@@ -402,12 +488,32 @@ class SetupSession:
             obs: dict[str, Any] = {"stream_id": stream_id, "concept": concept, "column": [col]}
             if f"unit:{col}" in a:
                 obs["unit"] = a[f"unit:{col}"]
+            if a.get(f"scale:{col}"):
+                factor = float(a[f"scale:{col}"])
+                obs["scale"] = {"factor": factor, **self._basis(
+                    f"scale:{col}", f"A-{stream_id.upper()}-SCALE",
+                    f"Values in '{col}' multiplied by {factor:g} give {obs['unit']}.", assumptions)}
+            if a.get(f"error_codes:{col}"):
+                codes = self._error_codes(col, a[f"error_codes:{col}"])
+                flag = f"documented_error_code_{stream_id}"
+                obs["rules"] = [{"when": {"equals": codes[0]} if len(codes) == 1 else {"in": codes}, "flag": flag}]
+                flags[flag] = {"category": "documented_issue", "action": "set_null",
+                               "description": f"Value documented by the source as an error code in '{col}'.",
+                               "evidence": a[follow_up(f"error_codes:{col}", "evidence")]}
+            origin = a[f"sampling_origin:{col}"]
+            if origin != "unknown":
+                obs["sampling_origin"] = {"value": origin, **self._basis(
+                    f"sampling_origin:{col}", f"A-{stream_id.upper()}-ORIGIN",
+                    f"Readings in '{col}' are {origin}.", assumptions)}
+            if a[f"required:{col}"] == "yes":
+                obs["required"] = True
             observations.append(obs)
         config: dict[str, Any] = {
             "source": a["source_name"],
             "version": "1.0",
-            "temporal": {"output_timezone": None if tz == LOCAL else "UTC"},
+            "temporal": {"output_timezone": None if tz == LOCAL else "UTC", "date_shifted": a["date_shifted"] == "yes"},
         }
+        annotations = {k: v for k, v in (("assumptions", assumptions), ("flags", flags)) if v}
         if annotations:
             config["annotations"] = annotations
         config["tables"] = [{
@@ -418,6 +524,13 @@ class SetupSession:
             "observations": observations,
         }]
         return config
+
+    def _basis(self, key: str, assumption_id: str, statement: str, assumptions: dict[str, Any]) -> dict[str, Any]:
+        """Configuration fields justifying an answer; an assumption is also added to ``assumptions``."""
+        if self.answers[follow_up(key, "documented")] == "yes":
+            return {"basis": "documented", "evidence": self.answers[follow_up(key, "evidence")]}
+        assumptions[assumption_id] = {"statement": statement, "rationale": self.answers[follow_up(key, "rationale")]}
+        return {"basis": "assumption", "assumption_ids": [assumption_id]}
 
     def to_yaml(self) -> str:
         header = ("# Source configuration created with `pghd-ready new-source`.\n"
