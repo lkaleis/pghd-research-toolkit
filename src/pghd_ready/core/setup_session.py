@@ -22,7 +22,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 import pandas as pd
 import yaml
 
-from .concepts import ConceptKind, ConceptRegistry
+from .concepts import ConceptError, ConceptKind, ConceptRegistry
+from .units import is_known_unit
 from .source_inspection import inspect_source
 
 SAMPLE_ROWS = 20
@@ -38,6 +39,22 @@ TIMESTAMP_FORMATS = (
     "%d.%m.%Y %H:%M:%S", "%d.%m.%Y %H:%M", "ISO8601",
 )
 OFFSETS, LOCAL = "offset", "local"
+SKIP = "skip"
+# Common ways a unit is written in a header, mapped to the toolkit's UCUM codes (case-insensitive).
+# Used only to suggest a unit, which the analyst confirms; never applied to values.
+# Deliberately excluded: ambiguous forms such as "m" (metres or minutes) and "hr" (hours or heart rate),
+# and codes that are usually labels rather than units, such as "1" or "a".
+WRITTEN_UNITS = {
+    "mg/dl": "mg/dL", "mmol/l": "mmol/L", "kg": "kg", "g": "g", "lb": "[lb_av]", "lbs": "[lb_av]",
+    "[lb_av]": "[lb_av]", "cm": "cm", "in": "[in_i]", "inch": "[in_i]", "inches": "[in_i]", "[in_i]": "[in_i]",
+    "kcal": "kcal", "bpm": "/min", "/min": "/min", "beats/min": "/min", "%": "%", "kg/m2": "kg/m2",
+    "kg/m^2": "kg/m2", "mmol/mol": "mmol/mol", "met": "{MET}", "mets": "{MET}", "{met}": "{MET}",
+    "steps": "{steps}", "{steps}": "{steps}", "u[iu]/ml": "u[IU]/mL", "sec": "s", "min": "min", "hours": "h",
+}
+# Words too generic to identify a concept on their own (e.g. "Count", "Rate").
+GENERIC_WORDS = frozenset({"count", "rate", "level", "value", "total", "score", "data", "reading", "measurement",
+                           "number", "amount", "result", "raw"})
+_BRACKETED = re.compile(r"[(\[]([^)\]]*)[)\]]")
 TIMEZONE_ASSUMPTION_ID = "A-TZ-01"
 
 
@@ -59,13 +76,29 @@ class Question:
     suggestion: str | None = None
     samples: tuple[str, ...] = ()
     choices: tuple[str, ...] = ()
-    optional: bool = False  # an empty answer without a suggestion is allowed (e.g. skip a column)
+    optional: bool = False  # the column can be left out: 'skip', or Enter when nothing is suggested
+    suggestion_detail: str | None = None  # explains the suggestion, e.g. the suggested concept's description
 
 
 def snake(text: str) -> str:
     """Lower_snake_case form of a file or column name, used for generated identifiers."""
     s = re.sub(r"[^0-9a-z]+", "_", str(text).casefold()).strip("_")
     return s if re.fullmatch(_SOURCE_NAME_RE, s or "") else f"x_{s}".rstrip("_")
+
+
+def _words(text: str) -> list[str]:
+    """Lowercase words of a name without bracketed text, with a plural 's' removed (steps -> step)."""
+    words = re.split(r"[^0-9a-z]+", _BRACKETED.sub(" ", str(text)).casefold())
+    return [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w]
+
+
+def header_unit(header: str) -> str | None:
+    """The unit stated in brackets in a header, as a known UCUM code, e.g. 'Weight (lb)' -> '[lb_av]'."""
+    for text in _BRACKETED.findall(header):
+        code = WRITTEN_UNITS.get(text.strip().casefold())
+        if code and is_known_unit(code):
+            return code
+    return None
 
 
 def _has_offset(value: str) -> bool:
@@ -134,7 +167,9 @@ class SetupSession:
         if q is None:
             raise AnswerError("Every question has been answered.")
         value = (value or "").strip()
-        if not value:
+        if q.optional and value.casefold() == SKIP:
+            value = ""
+        elif not value:
             if q.suggestion is not None:
                 value = q.suggestion
             elif not q.optional:
@@ -183,14 +218,24 @@ class SetupSession:
                 yield Question("timezone_rationale", "Why do you assume this timezone?",
                                "For example: all participants were recruited at one site in Berlin.")
         for col in self._measurement_columns():
+            suggested = self._suggest_concept(col)
             yield Question(
                 f"map_column:{col}", f"Which concept does column '{col}' measure?",
-                "Enter a concept ID, or press Enter to leave the column out.",
-                samples=self._shown(col), choices=self._observation_concepts(), optional=True)
+                f"Enter a concept ID, or '{SKIP}' to leave the column out"
+                + (" (Enter also leaves it out when nothing is suggested)." if suggested is None else "."),
+                suggestion=suggested, samples=self._shown(col), choices=self._observation_concepts(),
+                optional=True,
+                suggestion_detail=self.concepts.get(suggested).description if suggested else None)
             concept = a.get(f"map_column:{col}")
             if concept and self.concepts.get(concept).canonical_unit is not None:
-                yield Question(f"unit:{col}", f"Which unit is '{col}' recorded in?",
-                               "Use a UCUM unit code, e.g. mg/dL, /min or kg.", samples=self._shown(col))
+                stored = self.concepts.get(concept).canonical_unit
+                unit = self._suggest_unit(col, concept)
+                yield Question(
+                    f"unit:{col}", f"Which unit is '{col}' recorded in?",
+                    f"Use a UCUM unit code, e.g. mg/dL, /min or kg. {concept} is stored in {stored}; "
+                    "other units are converted when a conversion is defined.",
+                    suggestion=unit, samples=self._shown(col),
+                    suggestion_detail="stated in the column name" if unit else None)
 
     def _validate(self, q: Question, value: str) -> None:
         if q.id == "source_name" and not re.fullmatch(_SOURCE_NAME_RE, value):
@@ -210,9 +255,23 @@ class SetupSession:
         if q.id.startswith("map_column:") and value:
             if value not in self.concepts or self.concepts.get(value).kind is not ConceptKind.OBSERVATION:
                 raise AnswerError(f"'{value}' is not a known measurement concept.")
+        if q.id.startswith("unit:"):
+            self._validate_unit(self.answers[f"map_column:{q.id[len('unit:'):]}"], value)
         if q.id.startswith("map_column:") and not value and q.id == f"map_column:{self._measurement_columns()[-1]}":
             if not any(self.answers.get(f"map_column:{c}") for c in self._measurement_columns()[:-1]):
                 raise AnswerError("Map at least one column to a concept; otherwise there is nothing to ingest.")
+
+    def _validate_unit(self, concept_id: str, unit: str) -> None:
+        if not is_known_unit(unit):
+            code = WRITTEN_UNITS.get(unit.casefold())
+            hint = f" Did you mean {code}?" if code and is_known_unit(code) else " Use a UCUM code such as mg/dL or /min."
+            raise AnswerError(f"'{unit}' is not a unit the toolkit knows.{hint}")
+        concept = self.concepts.get(concept_id)
+        try:
+            concept.factor_to_canonical(unit)
+        except ConceptError as exc:
+            raise AnswerError(f"'{unit}' cannot be converted to {concept.canonical_unit}, the unit {concept_id} "
+                              "is stored in. Check the unit or the concept.") from exc
 
     def _validate_timezone(self, value: str) -> None:
         samples = self._samples[self.answers["timestamp_column"]]
@@ -272,6 +331,38 @@ class SetupSession:
         if not fitting or any(not p.equals(fitting[0][1]) for _, p in fitting[1:]):
             return None  # nothing fits, or e.g. day-first and month-first both fit: the analyst must choose
         return fitting[0][0]
+
+    def _suggest_unit(self, column: str, concept_id: str) -> str | None:
+        """The unit stated in the header, if the concept can take values in it."""
+        unit = header_unit(column)
+        try:
+            self._validate_unit(concept_id, unit) if unit else None
+        except AnswerError:
+            return None
+        return unit
+
+    def _suggest_concept(self, column: str) -> str | None:
+        """The one measurement concept whose ID fits the column name; None if nothing or several fit equally.
+
+        Matches: the same words as the ID (score 2); the ID's initials, e.g. HR (score 1); or specific words that
+        all occur in the ID (score 1). Generic words such as 'count' or 'rate' never match on their own.
+        """
+        words = _words(column)
+        specific = set(words) - GENERIC_WORDS
+        if not words:
+            return None
+        scores: dict[str, int] = {}
+        for cid in self._observation_concepts():
+            id_words = _words(cid.replace("_", " "))
+            initials = "".join(w[0] for w in id_words)
+            if words == id_words:
+                scores[cid] = 2
+            elif (len(words) == 1 and len(words[0]) > 1 and words[0] == initials) or (
+                    specific and set(words) <= set(id_words)):
+                scores[cid] = 1
+        best = max(scores.values(), default=0)
+        winners = [cid for cid, score in scores.items() if score == best]
+        return winners[0] if best and len(winners) == 1 else None
 
     def _measurement_columns(self) -> list[str]:
         used = {self.answers.get("participant_id_column"), self.answers.get("timestamp_column")}
