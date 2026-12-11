@@ -54,6 +54,8 @@ not filled automatically.
 
 Only `.xlsx` is supported. This command is independent of ingestion support: it reports reader
 choices in `read`, but does not produce a complete or validated source YAML configuration.
+To build a source configuration from a file by answering questions, use
+[`pghd-ready new-source`](new_source.md).
 
 ## Request a bounded preview
 
