@@ -35,17 +35,18 @@ def source_file(tmp_path):
 
 
 # Answers to always-asked questions that tests do not care about (by question id prefix).
-NEUTRAL = {"date_shifted": "no", "sampling_origin": "unknown", "required": "no"}
+NEUTRAL = {"date_shifted": "no", "sampling_origin": "unknown", "required": "no", "table_kind": "readings"}
 
 
 def run(session, answers):
-    """Answer every question: a scripted answer by question id, a neutral answer to always-asked questions,
-    otherwise accept the suggestion or leave an optional detail out (Enter)."""
+    """Answer every question: a scripted answer by question id, else accept the suggestion (Enter), else a
+    neutral answer to always-asked questions, else leave an optional detail out (Enter)."""
     asked = []
     while session.question is not None:
         q = session.question
         asked.append(q)
-        session.answer(answers.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
+        default = "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], "")
+        session.answer(answers.get(q.id, default))
     return asked
 
 
@@ -98,8 +99,9 @@ def test_wrong_answers_are_refused_with_a_plain_reason(source_file, concepts):
     session.answer("")  # accept the suggested name
     with pytest.raises(AnswerError, match="not one of the columns"):
         session.answer("nope")
-    session.answer("")
-    session.answer("")
+    session.answer("")  # participant ID
+    session.answer("")  # readings
+    session.answer("")  # timestamp column
     with pytest.raises(AnswerError, match="None of the sample values"):
         session.answer("%d.%m.%Y %H:%M")
     session.answer("")
@@ -110,7 +112,7 @@ def test_wrong_answers_are_refused_with_a_plain_reason(source_file, concepts):
         session.answer("offset")
     session.answer("local")
     session.answer("no")  # dates not shifted
-    with pytest.raises(AnswerError, match="not a known measurement concept"):
+    with pytest.raises(AnswerError, match="participant fact"):
         session.answer("body_weight")
 
 
@@ -184,7 +186,7 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
 
 
 # ---------------------------------------------------------------------------- the new-source command
-ANSWERS = ["", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
+ANSWERS = ["", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
 
 
 def _new_source(monkeypatch, lines, *args):
@@ -249,7 +251,7 @@ def test_columns_with_the_same_generated_stream_name_stay_distinct(tmp_path, con
 
 def test_an_invalid_timestamp_format_is_refused_not_a_crash(source_file, concepts):
     session = SetupSession.start(source_file, concepts)
-    for _ in range(3):
+    for _ in range(4):  # name, participant ID, kind of file, timestamp column
         session.answer("")
     with pytest.raises(AnswerError, match="not a valid"):
         session.answer("%Q")
@@ -257,8 +259,8 @@ def test_an_invalid_timestamp_format_is_refused_not_a_crash(source_file, concept
 
 def test_an_invalid_timestamp_format_is_refused_without_samples(tmp_path, concepts):
     session = SetupSession.start(_write(tmp_path, "participant,time,HR\n1,,70\n"), concepts)
-    for _ in range(3):
-        session.answer("")
+    for answer in ("", "", "readings", ""):  # one row: the kind of file cannot be suggested
+        session.answer(answer)
     assert session.question.id == "timestamp_format" and session.question.suggestion is None
     with pytest.raises(AnswerError, match="not a valid"):
         session.answer("%Q")
@@ -267,7 +269,7 @@ def test_an_invalid_timestamp_format_is_refused_without_samples(tmp_path, concep
 def test_sample_times_mixing_offsets_and_no_offsets_are_explained(tmp_path, concepts):
     path = _write(tmp_path, "participant,time,HR\n1,2024-03-01T08:00:00+01:00,70\n1,2024-03-01T08:05:00,71\n")
     session = SetupSession.start(path, concepts)
-    for _ in range(4):
+    for _ in range(5):
         session.answer("" if session.question.suggestion else "ISO8601")
     for answer in ("offset", "local", "Europe/Berlin"):
         with pytest.raises(AnswerError, match="mix"):
@@ -275,7 +277,7 @@ def test_sample_times_mixing_offsets_and_no_offsets_are_explained(tmp_path, conc
 
 
 @pytest.mark.parametrize("text, reason", [
-    ("participant,time\n1,2024-03-01 08:00:00\n", "only"),
+    ("participant\n1\n", "only"),
     ("participant,time,,HR\n1,2024-03-01 08:00:00,x,70\n", "no name"),
     ("participant,time,value,Value\n1,2024-03-01 08:00:00,1,2\n", "repeated"),
 ])
@@ -318,7 +320,7 @@ def test_registries_in_the_current_folder_take_precedence(tmp_path, source_file,
     (tmp_path / "configs" / "conditions" / "study.yaml").write_text(
         "concepts:\n  blood_ketone: {kind: observation, value_type: numeric, canonical_unit: mmol/L, "
         "description: Ketone}\n", encoding="utf-8")
-    answers = ["", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
+    answers = ["", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
     assert _new_source(monkeypatch, answers, str(source_file)) == 0
     assert "study.yaml" in capsys.readouterr().out
 
@@ -412,7 +414,7 @@ def test_unknown_and_unconvertible_units_are_refused_and_can_be_re_entered(tmp_p
 
 def test_command_shows_the_suggested_concept_description(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    answers = ["", "", "", "", "local", "no", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
+    answers = ["", "", "", "", "", "local", "no", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
     assert _new_source(monkeypatch, answers, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     out = capsys.readouterr().out
     assert "Heart rate in beats per minute" in out
@@ -556,3 +558,120 @@ def test_column_names_never_collide_with_follow_up_questions(tmp_path, concepts)
     assert len(asked) == len(set(asked))
     rules = [o["rules"][0]["when"] for o in session.to_mapping()["tables"][0]["observations"]]
     assert rules == [{"equals": 999}, {"equals": 998}]
+
+
+# ---------------------------------------------------------------------------- participant attributes
+PROFILE_CSV = "subject,Sex,Weight (lb),Height (in),Age\nA1,F,150,65,40\nA2,M,180,70,999\n"
+PROFILE = {"timezone": "local", "map_column:Height (in)": "skip"}
+
+
+def _profile(tmp_path, concepts, answers=None):
+    path = _write(tmp_path, PROFILE_CSV, name="profile.csv")
+    session = SetupSession.start(path, concepts)
+    asked = {q.id: q for q in run(session, {**PROFILE, "table_kind": "", **(answers or {})})}
+    return session, asked, path
+
+
+def test_a_one_row_per_participant_file_is_suggested_as_participant_facts(tmp_path, concepts):
+    session, asked, path = _profile(tmp_path, concepts, {"unit:Age": "a"})
+    assert asked["table_kind"].suggestion == "participants"
+    assert not {"timestamp_column", "timestamp_format", "timezone"} & set(asked)
+    assert asked["map_column:Sex"].suggestion == "sex" and "unit:Sex" not in asked  # categorical: no unit
+    assert asked["map_column:Weight (lb)"].suggestion == "body_weight"
+    assert asked["unit:Weight (lb)"].suggestion == "[lb_av]"
+    assert not any(q.split(":")[0] in ("scale", "sampling_origin") for q in asked)  # not part of attributes
+    config = SourceConfig.from_mapping(yaml.safe_load(session.to_yaml()))
+    table = config.tables[0]
+    assert table.timestamp is None and not table.observations
+    attributes = ingest_source(config, path.parent, concepts).participant_attributes
+    weight = attributes.query("concept == 'body_weight'").sort_values("participant_id")["value_num"].tolist()
+    assert weight == pytest.approx([150 * 0.45359237, 180 * 0.45359237])
+    sex = attributes.query("concept == 'sex'").sort_values("participant_id")["value_text"].tolist()
+    assert sex == ["F", "M"]
+
+
+def test_attribute_error_codes_and_required_columns_are_recorded(tmp_path, concepts):
+    session, _, path = _profile(tmp_path, concepts, {
+        "unit:Age": "a", "error_codes:Age": "999", "error_codes_evidence:Age": "Dictionary: 999 = unknown",
+        "required:Sex": "yes"})
+    attributes = {a["concept"]: a for a in session.to_mapping()["tables"][0]["attributes"]}
+    assert attributes["age"]["rules"] == [{"when": {"equals": 999}, "flag": "documented_error_code_age"}]
+    assert attributes["sex"]["required"] is True and "required" not in attributes["age"]
+    config = SourceConfig.from_mapping(yaml.safe_load(session.to_yaml()))
+    ages = ingest_source(config, path.parent, concepts).participant_attributes.query("concept == 'age'")
+    assert ages.sort_values("participant_id")["value_num"].isna().tolist() == [False, True]
+
+
+def test_readings_are_suggested_when_participants_repeat(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    asked = {q.id: q for q in run(session, BASIC)}
+    assert asked["table_kind"].suggestion == "readings"
+
+
+def test_concepts_must_match_the_kind_of_file(tmp_path, concepts, source_file):
+    session = SetupSession.start(_write(tmp_path, PROFILE_CSV, name="profile.csv"), concepts)
+    while session.question.id != "map_column:Sex":
+        session.answer(NEUTRAL.get(session.question.id, "") if session.question.id != "table_kind" else "")
+    with pytest.raises(AnswerError, match="measurement"):
+        session.answer("heart_rate")
+    readings = SetupSession.start(source_file, concepts)
+    while readings.question.id != "map_column:HR":
+        q = readings.question
+        readings.answer(BASIC.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
+    with pytest.raises(AnswerError, match="participant"):
+        readings.answer("body_weight")
+
+
+def test_an_attribute_concept_can_only_be_mapped_once(tmp_path, concepts):
+    path = _write(tmp_path, "subject,Sex,Gender\nA1,F,F\nA2,M,M\n", name="p.csv")
+    session = SetupSession.start(path, concepts)
+    while session.question.id != "map_column:Gender":
+        q = session.question
+        session.answer({"map_column:Sex": "sex", "table_kind": "participants"}.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
+    with pytest.raises(AnswerError, match="already"):
+        session.answer("sex")
+
+
+def test_the_kind_of_file_must_be_readings_or_participants(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, PROFILE_CSV, name="profile.csv"), concepts)
+    while session.question.id != "table_kind":
+        session.answer("")
+    with pytest.raises(AnswerError, match="readings or participants"):
+        session.answer("both")
+
+
+def test_a_two_column_participant_file_is_accepted(tmp_path, concepts):
+    path = _write(tmp_path, "subject,Sex\nA1,F\nA2,M\n", name="p.csv")
+    session = SetupSession.start(path, concepts)
+    run(session, {})
+    assert session.to_mapping()["tables"][0]["attributes"] == [{"concept": "sex", "column": ["Sex"]}]
+
+
+def test_a_readings_file_needs_a_timestamp_and_a_value_column(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, "subject,Sex\nA1,F\nA1,M\n", name="p.csv"), concepts)
+    session.answer("")
+    session.answer("")
+    with pytest.raises(AnswerError, match="timestamp"):
+        session.answer("readings")
+
+
+def test_participants_is_not_suggested_when_a_column_looks_like_time(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,HR\n1,2024-03-01 08:00:00,70\n2,2024-03-01 08:00:00,71\n")
+    session = SetupSession.start(path, concepts)
+    session.answer("")
+    session.answer("")
+    assert session.question.id == "table_kind" and session.question.suggestion is None
+
+
+def test_an_attribute_concept_already_used_is_not_suggested_again(tmp_path, concepts):
+    path = _write(tmp_path, "subject,Weight (lb),Weight (kg)\nA1,150,68\nA2,180,82\n", name="p.csv")
+    session = SetupSession.start(path, concepts)
+    asked = {q.id: q for q in run(session, {"unit:Weight (lb)": "[lb_av]", "map_column:Weight (kg)": "skip"})}
+    assert asked["map_column:Weight (lb)"].suggestion == "body_weight"
+    assert asked["map_column:Weight (kg)"].suggestion is None
+    assert "body_weight" not in asked["map_column:Weight (kg)"].choices
+
+
+def test_the_date_shift_question_fits_a_file_without_times(tmp_path, concepts):
+    _, asked, _ = _profile(tmp_path, concepts, {"unit:Age": "a"})
+    assert "weekdays" not in asked["date_shifted"].help

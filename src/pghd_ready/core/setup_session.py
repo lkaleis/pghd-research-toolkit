@@ -41,6 +41,7 @@ TIMESTAMP_FORMATS = (
 )
 OFFSETS, LOCAL = "offset", "local"
 YES_NO = ("yes", "no")
+READINGS, PARTICIPANTS = "readings", "participants"
 ORIGINS = ("native", "interpolated", "unknown")
 SKIP = "skip"
 # Common ways a unit is written in a header, mapped to the toolkit's UCUM codes (case-insensitive).
@@ -153,9 +154,9 @@ class SetupSession:
                 raise SetupError(f"{path.name}: {message} ({', '.join(problems[code].get('coordinates') or [])}). "
                                  "Write this configuration by hand, or fix the header first.")
         columns = [c["value"] for c in report["header"]["columns"]]
-        if len(columns) < 3:
-            raise SetupError(f"{path.name}: the file has only {len(columns)} column(s); it needs a participant ID, "
-                             "a timestamp and at least one measurement column.")
+        if len(columns) < 2:
+            raise SetupError(f"{path.name}: the file has only {len(columns)} column(s); it needs a participant ID "
+                             "and at least one other column.")
         samples: dict[str, list[str]] = {c: [] for c in columns}
         for record in report["preview"]:
             for cell in record["cells"]:
@@ -200,6 +201,25 @@ class SetupSession:
             "participant_id_column", "Which column holds the participant ID?",
             "Every row is linked to a participant through this column.",
             suggestion=pid, samples=self._shown(pid), choices=tuple(self.columns))
+        yield Question(
+            "table_kind", "Does this file record readings over time, or facts about each participant?",
+            f"Answer '{READINGS}' (e.g. heart rate every minute) or '{PARTICIPANTS}' (one row per participant, "
+            "e.g. sex, height). Suggested from whether participant IDs repeat in the sample.",
+            suggestion=self._suggest_table_kind(), choices=(READINGS, PARTICIPANTS))
+        yield from self._time_questions()
+        why = ("Shifted dates are not real calendar dates, so weekdays and seasons cannot be analysed."
+               if a.get("table_kind") == READINGS else
+               "This applies to the whole source, e.g. visit or birth dates in this file and dates in other files.")
+        yield Question(
+            "date_shifted", "Were the dates in this source shifted, e.g. moved by a random number of days to protect "
+            "privacy? (yes/no)", f"{why} A sample cannot reveal this, so nothing is suggested.", choices=YES_NO)
+        yield from self._column_questions()
+
+    def _time_questions(self):
+        """Timestamp column, format and timezone; only for files that record readings over time."""
+        a = self.answers
+        if a.get("table_kind") != READINGS:
+            return
         ts_choices = tuple(c for c in self.columns if c != a.get("participant_id_column"))
         ts = self._suggest_timestamp_column(ts_choices)
         yield Question(
@@ -221,17 +241,20 @@ class SetupSession:
             yield from self._basis_questions(
                 "timezone", f"the timezone {a['timezone']}", "data dictionary, section 'Timestamps'",
                 "all participants were recruited at one site in Berlin")
-        yield Question(
-            "date_shifted", "Were the dates shifted, e.g. moved by a random number of days to protect privacy? "
-            "(yes/no)", "Shifted dates are not real calendar dates, so weekdays and seasons cannot be analysed. "
-            "A sample cannot reveal this, so nothing is suggested.", choices=YES_NO)
-        for col in self._measurement_columns():
+
+    def _column_questions(self):
+        """Concept, unit and always-asked details for every remaining column."""
+        a = self.answers
+        if "date_shifted" not in a:
+            return
+        for col in self._value_columns():
             suggested = self._suggest_concept(col)
+            verb = "measure" if self._kind() is ConceptKind.OBSERVATION else "describe"
             yield Question(
-                f"map_column:{col}", f"Which concept does column '{col}' measure?",
+                f"map_column:{col}", f"Which concept does column '{col}' {verb}?",
                 f"Enter a concept ID, or '{SKIP}' to leave the column out"
                 + (" (Enter also leaves it out when nothing is suggested)." if suggested is None else "."),
-                suggestion=suggested, samples=self._shown(col), choices=self._observation_concepts(),
+                suggestion=suggested, samples=self._shown(col), choices=self._kind_concepts(col),
                 optional=True,
                 suggestion_detail=self.concepts.get(suggested).description if suggested else None)
             concept = a.get(f"map_column:{col}")
@@ -250,9 +273,12 @@ class SetupSession:
                 yield from self._detail_questions(col, None)
 
     def _detail_questions(self, col: str, unit: str | None):
-        """Always-asked details of one mapped column; nothing here is ever suggested."""
+        """Always-asked details of one mapped column; nothing here is ever suggested.
+
+        Scale and sampling origin apply to readings only; the configuration has no such fields for attributes."""
         a = self.answers
-        if unit is not None:
+        readings = self._kind() is ConceptKind.OBSERVATION
+        if unit is not None and readings:
             yield Question(
                 f"scale:{col}", f"Are the values in '{col}' scaled? Enter the factor that turns them into {unit}, "
                 "or press Enter if they are not scaled.",
@@ -270,6 +296,14 @@ class SetupSession:
         if a.get(f"error_codes:{col}"):
             yield Question(follow_up(f"error_codes:{col}", "evidence"), "Where are these error codes documented?",
                            "Error codes are only applied when documented, e.g. data dictionary, section 'LDL'.")
+        if readings:
+            yield from self._origin_questions(col)
+        yield Question(
+            f"required:{col}", f"Must every file contain the column '{col}'? (yes/no)",
+            "Answer yes to stop ingestion when a file lacks it, no to continue without it.", choices=YES_NO)
+
+    def _origin_questions(self, col: str):
+        a = self.answers
         yield Question(
             f"sampling_origin:{col}", f"Were the readings in '{col}' recorded as measured (native), filled in between "
             "real readings (interpolated), or is this unknown?",
@@ -278,9 +312,6 @@ class SetupSession:
             yield from self._basis_questions(
                 f"sampling_origin:{col}", f"that the readings are {a[f'sampling_origin:{col}']}",
                 "device manual, section 'Export'", "the device exports each reading as it is taken")
-        yield Question(
-            f"required:{col}", f"Must every file contain the column '{col}'? (yes/no)",
-            "Answer yes to stop ingestion when a file lacks it, no to continue without it.", choices=YES_NO)
 
     def _basis_questions(self, key: str, what: str, evidence_example: str, rationale_example: str):
         """Is <what> documented? Then where (documented), or why it is assumed (assumption)."""
@@ -323,14 +354,33 @@ class SetupSession:
                 raise AnswerError("The factor must be a positive number, such as 0.1.")
         if kind == "error_codes" and value:
             self._error_codes(q.id.split(":", 1)[1], value)
+        if q.id == "table_kind" and value not in q.choices:
+            raise AnswerError(f"Please answer {READINGS} or {PARTICIPANTS}.")
+        if q.id == "table_kind" and value == READINGS and len(self.columns) < 3:
+            raise AnswerError("A readings file needs a participant ID, a timestamp and at least one value column; "
+                              f"this file has only {len(self.columns)} columns.")
         if q.id.startswith("map_column:") and value:
-            if value not in self.concepts or self.concepts.get(value).kind is not ConceptKind.OBSERVATION:
-                raise AnswerError(f"'{value}' is not a known measurement concept.")
+            self._validate_concept(q.id.split(":", 1)[1], value)
         if q.id.startswith("unit:"):
             self._validate_unit(self.answers[f"map_column:{q.id[len('unit:'):]}"], value)
-        if q.id.startswith("map_column:") and not value and q.id == f"map_column:{self._measurement_columns()[-1]}":
-            if not any(self.answers.get(f"map_column:{c}") for c in self._measurement_columns()[:-1]):
+        if q.id.startswith("map_column:") and not value and q.id == f"map_column:{self._value_columns()[-1]}":
+            if not any(self.answers.get(f"map_column:{c}") for c in self._value_columns()[:-1]):
                 raise AnswerError("Map at least one column to a concept; otherwise there is nothing to ingest.")
+
+    def _validate_concept(self, col: str, concept_id: str) -> None:
+        if concept_id not in self.concepts:
+            raise AnswerError(f"'{concept_id}' is not a known concept.")
+        kind = self.concepts.get(concept_id).kind
+        if kind is not self._kind():
+            if kind is ConceptKind.ATTRIBUTE:
+                raise AnswerError(f"'{concept_id}' is a participant fact, but this file records readings over time; "
+                                  "choose a measurement concept.")
+            raise AnswerError(f"'{concept_id}' is a measurement over time, but this file holds facts about each "
+                              "participant; choose a participant concept.")
+        if kind is ConceptKind.ATTRIBUTE:
+            for other in self._value_columns():
+                if other != col and self.answers.get(f"map_column:{other}") == concept_id:
+                    raise AnswerError(f"'{concept_id}' is already mapped from column '{other}'.")
 
     def _error_codes(self, col: str, text: str) -> list:
         """Codes from a comma-separated answer; numbers for numeric or ordinal concepts."""
@@ -442,7 +492,7 @@ class SetupSession:
         if not words:
             return None
         scores: dict[str, int] = {}
-        for cid in self._observation_concepts():
+        for cid in self._kind_concepts(column):
             id_words = _words(cid.replace("_", " "))
             initials = "".join(w[0] for w in id_words)
             if words == id_words:
@@ -454,12 +504,31 @@ class SetupSession:
         winners = [cid for cid, score in scores.items() if score == best]
         return winners[0] if best and len(winners) == 1 else None
 
-    def _measurement_columns(self) -> list[str]:
+    def _suggest_table_kind(self) -> str | None:
+        """Participants if every participant ID in the sample is different, readings if one repeats."""
+        pid = self.answers.get("participant_id_column")
+        ids = self._samples.get(pid, [])
+        if len(set(ids)) < len(ids):
+            return READINGS
+        if self._suggest_timestamp_column(tuple(c for c in self.columns if c != pid)):
+            return None  # different IDs, but a column looks like time: the analyst must say which it is
+        return PARTICIPANTS if len(ids) >= 2 else None
+
+    def _kind(self) -> ConceptKind:
+        return ConceptKind.ATTRIBUTE if self.answers.get("table_kind") == PARTICIPANTS else ConceptKind.OBSERVATION
+
+    def _value_columns(self) -> list[str]:
+        """Columns left to map: all but the participant ID and, for readings, the timestamp."""
         used = {self.answers.get("participant_id_column"), self.answers.get("timestamp_column")}
         return [c for c in self.columns if c not in used]
 
-    def _observation_concepts(self) -> tuple[str, ...]:
-        return tuple(sorted(c.id for c in self.concepts.concepts.values() if c.kind is ConceptKind.OBSERVATION))
+    def _kind_concepts(self, column: str | None = None) -> tuple[str, ...]:
+        """Concepts of this file's kind; a participant concept already mapped from another column is left out."""
+        kind = self._kind()
+        used = set()
+        if kind is ConceptKind.ATTRIBUTE:
+            used = {self.answers.get(f"map_column:{c}") for c in self._value_columns() if c != column}
+        return tuple(sorted(c.id for c in self.concepts.concepts.values() if c.kind is kind and c.id not in used))
 
     # ----------------------------------------------------------------- rendering
     def to_mapping(self) -> dict[str, Any]:
@@ -467,16 +536,25 @@ class SetupSession:
         if self.question is not None:
             raise AnswerError(f"Not finished: '{self.question.prompt}' is still unanswered.")
         a = self.answers
-        tz = a["timezone"]
-        timestamp: dict[str, Any] = {"column": [a["timestamp_column"]], "format": a["timestamp_format"]}
         assumptions: dict[str, Any] = {}
         flags: dict[str, Any] = {}
+        table: dict[str, Any] = {
+            "name": snake(self.path.stem),
+            "files": {"path": self.path.name},
+            "participant_id": {"from": "column", "column": [a["participant_id_column"]]},
+        }
+        if self._kind() is ConceptKind.ATTRIBUTE:
+            table["attributes"] = [self._attribute(col, flags) for col in self._value_columns()
+                                   if a.get(f"map_column:{col}")]
+            return self._config(None, table, assumptions, flags)
+        tz = a["timezone"]
+        timestamp: dict[str, Any] = {"column": [a["timestamp_column"]], "format": a["timestamp_format"]}
         if tz not in (OFFSETS, LOCAL):
             timestamp["assume_timezone"] = tz
             timestamp.update(self._basis("timezone", TIMEZONE_ASSUMPTION_ID,
                                          f"Timestamps are local clock time in {tz}.", assumptions))
         observations, stream_ids = [], set()
-        for col in self._measurement_columns():
+        for col in self._value_columns():
             concept = a.get(f"map_column:{col}")
             if not concept:
                 continue
@@ -493,13 +571,7 @@ class SetupSession:
                 obs["scale"] = {"factor": factor, **self._basis(
                     f"scale:{col}", f"A-{stream_id.upper()}-SCALE",
                     f"Values in '{col}' multiplied by {factor:g} give {obs['unit']}.", assumptions)}
-            if a.get(f"error_codes:{col}"):
-                codes = self._error_codes(col, a[f"error_codes:{col}"])
-                flag = f"documented_error_code_{stream_id}"
-                obs["rules"] = [{"when": {"equals": codes[0]} if len(codes) == 1 else {"in": codes}, "flag": flag}]
-                flags[flag] = {"category": "documented_issue", "action": "set_null",
-                               "description": f"Value documented by the source as an error code in '{col}'.",
-                               "evidence": a[follow_up(f"error_codes:{col}", "evidence")]}
+            obs.update(self._error_code_rules(col, stream_id, flags))
             origin = a[f"sampling_origin:{col}"]
             if origin != "unknown":
                 obs["sampling_origin"] = {"value": origin, **self._basis(
@@ -508,21 +580,41 @@ class SetupSession:
             if a[f"required:{col}"] == "yes":
                 obs["required"] = True
             observations.append(obs)
+        table.update(timestamp=timestamp, observations=observations)
+        return self._config(None if tz == LOCAL else "UTC", table, assumptions, flags)
+
+    def _attribute(self, col: str, flags: dict[str, Any]) -> dict[str, Any]:
+        concept = self.answers[f"map_column:{col}"]
+        attribute: dict[str, Any] = {"concept": concept, "column": [col]}
+        if f"unit:{col}" in self.answers:
+            attribute["unit"] = self.answers[f"unit:{col}"]
+        attribute.update(self._error_code_rules(col, concept, flags))
+        if self.answers[f"required:{col}"] == "yes":
+            attribute["required"] = True
+        return attribute
+
+    def _error_code_rules(self, col: str, name: str, flags: dict[str, Any]) -> dict[str, Any]:
+        """A rule flagging documented error codes (registered in ``flags``), or nothing if there are none."""
+        if not self.answers.get(f"error_codes:{col}"):
+            return {}
+        codes = self._error_codes(col, self.answers[f"error_codes:{col}"])
+        flag = f"documented_error_code_{name}"
+        flags[flag] = {"category": "documented_issue", "action": "set_null",
+                       "description": f"Value documented by the source as an error code in '{col}'.",
+                       "evidence": self.answers[follow_up(f"error_codes:{col}", "evidence")]}
+        return {"rules": [{"when": {"equals": codes[0]} if len(codes) == 1 else {"in": codes}, "flag": flag}]}
+
+    def _config(self, output_timezone: str | None, table: dict[str, Any], assumptions: dict[str, Any],
+                flags: dict[str, Any]) -> dict[str, Any]:
         config: dict[str, Any] = {
-            "source": a["source_name"],
+            "source": self.answers["source_name"],
             "version": "1.0",
-            "temporal": {"output_timezone": None if tz == LOCAL else "UTC", "date_shifted": a["date_shifted"] == "yes"},
+            "temporal": {"output_timezone": output_timezone, "date_shifted": self.answers["date_shifted"] == "yes"},
         }
         annotations = {k: v for k, v in (("assumptions", assumptions), ("flags", flags)) if v}
         if annotations:
             config["annotations"] = annotations
-        config["tables"] = [{
-            "name": snake(self.path.stem),
-            "files": {"path": self.path.name},
-            "participant_id": {"from": "column", "column": [a["participant_id_column"]]},
-            "timestamp": timestamp,
-            "observations": observations,
-        }]
+        config["tables"] = [table]
         return config
 
     def _basis(self, key: str, assumption_id: str, statement: str, assumptions: dict[str, Any]) -> dict[str, Any]:
