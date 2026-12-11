@@ -242,6 +242,7 @@ docs/*
 !docs/methods.md
 !docs/stream_agreement.md
 !docs/source_inspection.md
+!docs/new_source.md
 !docs/readiness_checks.md
 !docs/adr/
 planning/

@@ -36,6 +36,7 @@ See the [architecture page](demo/architecture.md) for the detailed view.
 | Capability | Current implementation |
 |---|---|
 | **Source inspection** | [Read-only preview](docs/source_inspection.md) of a CSV or Excel file's sheets, headers and cell types before mapping it. |
+| **Source setup** | [`pghd-ready new-source`](docs/new_source.md) writes a source configuration by asking questions one at a time: it suggests answers from a small sample, asks you to confirm them, and offers a trial run before saving. |
 | **Data integration** | Configuration-driven CSV and [XLSX worksheet](docs/excel_ingestion.md) ingestion into a common representation of observations, events, participant attributes and data streams. Preserves source context, rejected records and assumptions. |
 | **Data-quality assessment** | Participant-, stream- and day-level profiling of completeness, timestamp coverage, sampling intervals and gaps. [Readiness checks](docs/readiness_checks.md) apply researcher-declared thresholds to the profile and report pass, warn, fail or not assessed. |
 | **Stream agreement** | [Descriptive comparison](docs/stream_agreement.md) of two streams measuring the same concept, with recorded pairing and exclusion rules. Not evidence of clinical interchangeability. |
@@ -101,7 +102,7 @@ The `experiment` extra is needed only for the random forest, and `excel` only fo
 
 To try ingestion without downloading anything, run the [fictional-data example](demo/README.md#7-reproduce-the-example). The full worked example uses CGMacros.
 
-Before mapping a new CSV or Excel workbook, [inspect its sheets, headers and a bounded preview](docs/source_inspection.md) locally with `pghd-ready inspect`.
+Before mapping a new CSV or Excel workbook, [inspect its sheets, headers and a bounded preview](docs/source_inspection.md) locally with `pghd-ready inspect`. To write its source configuration without editing YAML by hand, [answer the questions of `pghd-ready new-source`](docs/new_source.md).
 
 Real research datasets must be downloaded separately and used in accordance with their respective licences. Raw and participant-level data are not distributed in this repository.
 

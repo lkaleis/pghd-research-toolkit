@@ -1679,3 +1679,60 @@ def test_a_column_named_no_keeps_its_samples(tmp_path, concepts):
                                              "map_column:value": "skip"})}
     assert asked["long_type_column"].choices.count("no") == 1
     assert asked["map_column:no"].samples == ("5", "7")
+
+
+# ---------------------------------------------------------------------------- round trip: the wearable demo
+# Answers that rebuild the synthetic wearable demo configuration through the wizard. Not covered by the wizard, so
+# left out here and compared without: meal events and their event schema, one stream read from two column names
+# (HR / Heart Rate), device labels, native sampling intervals, stream flags, range rules, and the profile file (its
+# header repeats 'Time', which the wizard refuses).
+DEMO_ANSWERS = {
+    "source_name": "wearable_demo",
+    # table 1: the long-format app export
+    "1/participant_id_format": "3", "1/timezone": "offset",
+    "1/map_column:type=glucose": "glucose_interstitial", "1/unit:type=glucose": "mmol/L",
+    "1/sampling_origin:type=glucose": "native", "1/sampling_origin_documented:type=glucose": "yes",
+    "1/sampling_origin_evidence:type=glucose": "README.md, section 'Fictional data dictionary': each app export row "
+                                               "is one reading as recorded, not interpolated",
+    "1/map_column:type=steps": "skip", "1/map_column:type=Glucose": "skip",
+    # table 2: one device file per participant
+    "2/participant_id_format": "3", "2/timezone": "Europe/Berlin", "2/timezone_documented": "no",
+    "2/timezone_rationale": "The fictional device export carries no timezone information; the demo study site is "
+                            "assumed to be in Berlin.",
+    "2/map_column:Sensor A": "glucose_interstitial", "2/unit:Sensor A": "mg/dL", "2/required:Sensor A": "yes",
+    "2/map_column:Sensor B ": "glucose_interstitial", "2/unit:Sensor B ": "mg/dL",
+    "2/unit:HR": "/min", "2/unit:Heart Rate": "/min",
+    "2/map_column:Activity x10": "physical_activity_met", "2/unit:Activity x10": "{MET}", "2/scale:Activity x10": "0.1",
+    "2/scale_documented:Activity x10": "yes",
+    "2/scale_evidence:Activity x10": "README.md, section 'Fictional data dictionary': 'Activity x10' is MET "
+                                     "multiplied by 10",
+    **{f"2/map_column:{col}": "skip" for col in ("Unnamed: 0", "Meal", "Kcal", "Carbs", "Amount", "Photo", "Note")},
+    # table 3: the profile file cannot be set up by the wizard
+    "3/include": "no",
+}
+
+
+def test_the_wizard_rebuilds_the_wearable_demo_configuration(tmp_path, concepts):
+    root = syn.write_wide_source(tmp_path / "raw")
+    session = SetupSession.start(root, concepts)
+    run(session, DEMO_ANSWERS)
+    rebuilt = ingest_source(SourceConfig.from_mapping(yaml.safe_load(session.to_yaml())), root, concepts)
+    demo = ingest_source(SourceConfig.from_yaml(syn.DEMO_CONFIG), root, concepts)
+
+    def readings(result):
+        obs = result.observations
+        return sorted(zip(obs["participant_id"], obs["concept"], obs["timestamp"].astype(str), obs["value"].astype(str),
+                          obs["is_interpolated"].astype(str)))
+
+    def rejected(result):
+        rej = result.rejected_records
+        rej = rej[rej["table"].isin(["app_export", "device_export"])]
+        return sorted(zip(rej["source_file"], rej["source_row"], rej["reason"]))
+
+    assert len(readings(demo)) > 20
+    assert readings(rebuilt) == readings(demo)
+    assert rejected(rebuilt) == rejected(demo)
+    tables = {t["name"]: t for t in session.to_mapping()["tables"]}
+    assert set(tables) == {"app_export", "device_export"}
+    assert tables["app_export"]["observations"][0]["where"] == {"column": ["type"], "equals": "glucose"}
+    assert tables["device_export"]["timestamp"]["assume_timezone"] == "Europe/Berlin"

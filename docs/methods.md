@@ -31,7 +31,8 @@ Reading options in the source configuration:
 - **Excluding files from a glob:** `files: {glob: ..., exclude: [...]}`.
 - **Excel worksheets:** `read: {format: xlsx, sheet: ...}`; see [Excel ingestion](excel_ingestion.md).
 
-Use [`pghd-ready inspect`](source_inspection.md) to see a file's structure before writing its configuration.
+Use [`pghd-ready inspect`](source_inspection.md) to see a file's structure before writing its configuration, and
+[`pghd-ready new-source`](new_source.md) to write the configuration by answering questions instead of editing YAML.
 
 ## Data-quality profiling
 
@@ -57,6 +58,7 @@ The `--m1` option used by several commands is the output directory of an ingesti
 | Command | Purpose | Guide |
 |---|---|---|
 | `inspect` | Show a CSV or worksheet's structure before mapping it | [Source inspection](source_inspection.md) |
+| `new-source` | Write a source configuration by answering questions, with a trial run before saving | [Set up a new source](new_source.md) |
 | `assess` | Apply researcher-declared thresholds to a quality profile | [Readiness checks](readiness_checks.md) |
 | `agree` | Descriptive agreement between two streams of one concept | [Stream agreement](stream_agreement.md) |
 | `group-events` | Group events by a declared time gap, with membership lineage | [Event grouping](event_grouping.md) |
