@@ -288,6 +288,8 @@ GLUCOSE_ANSWERS = ["", "", "", "", "local", "heart_rate", "/min", "glucose_inter
 
 def test_without_concepts_the_shared_and_all_condition_registries_are_used(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)  # no configs/ here: the toolkit's own registries are used
+    # CI installs the package (not editable), so point at the checkout explicitly rather than rely on install layout
+    monkeypatch.setattr(cli, "TOOLKIT_ROOT", syn.REPO_ROOT)
     assert _new_source(monkeypatch, GLUCOSE_ANSWERS, str(source_file)) == 0
     out = capsys.readouterr().out
     assert "shared.yaml" in out and "cardiometabolic.yaml" in out  # the loaded files are listed
