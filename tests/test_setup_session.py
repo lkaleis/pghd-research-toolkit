@@ -115,6 +115,9 @@ def test_wrong_answers_are_refused_with_a_plain_reason(source_file, concepts):
         session.answer("offset")
     session.answer("local")
     session.answer("no")  # dates not shifted
+    with pytest.raises(AnswerError, match="not one of the options"):
+        session.answer("kind")
+    session.answer("")  # not a long export
     with pytest.raises(AnswerError, match="participant fact"):
         session.answer("body_weight")
 
@@ -189,7 +192,7 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
 
 
 # ---------------------------------------------------------------------------- the new-source command
-ANSWERS = ["", "", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
+ANSWERS = ["", "", "", "", "", "", "local", "no", "", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
 
 
 def _new_source(monkeypatch, lines, *args):
@@ -335,7 +338,7 @@ def test_registries_in_the_current_folder_take_precedence(tmp_path, source_file,
     (tmp_path / "configs" / "conditions" / "study.yaml").write_text(
         "concepts:\n  blood_ketone: {kind: observation, value_type: numeric, canonical_unit: mmol/L, "
         "description: Ketone}\n", encoding="utf-8")
-    answers = ["", "", "", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
+    answers = ["", "", "", "", "", "", "local", "no", "", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
     assert _new_source(monkeypatch, answers, str(source_file)) == 0
     assert "study.yaml" in capsys.readouterr().out
 
@@ -429,7 +432,7 @@ def test_unknown_and_unconvertible_units_are_refused_and_can_be_re_entered(tmp_p
 
 def test_command_shows_the_suggested_concept_description(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    answers = ["", "", "", "", "", "", "local", "no", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
+    answers = ["", "", "", "", "", "", "local", "no", "", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
     assert _new_source(monkeypatch, answers, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     out = capsys.readouterr().out
     assert "Heart rate in beats per minute" in out
@@ -1056,3 +1059,139 @@ def test_a_folder_file_with_a_bad_header_line_can_still_be_set_up(tmp_path, conc
     assert session.question.suggestion is None
     session.answer("2")
     assert session.question.key == "3/participant_id_column" and session.question.choices == ("subject", "Sex")
+
+
+# ---------------------------------------------------------------------------- long exports
+LONG_CSV = (
+    "participant,time,type,value\n"
+    "1,2024-03-01 08:00:00,glucose,101\n"
+    "1,2024-03-01 08:00:00,steps,40\n"
+    "1,2024-03-01 08:05:00,glucose,99\n"
+    "1,2024-03-01 08:05:00,note,felt fine\n"
+    "2,2024-03-01 08:00:00,glucose,110\n"
+)
+LONG = {"timezone": "local", "map_column:type=glucose": "glucose_interstitial", "unit:type=glucose": "mg/dL",
+        "map_column:type=steps": "step_count", "unit:type=steps": "{steps}", "map_column:type=note": "skip"}
+
+
+def test_a_long_export_becomes_one_stream_per_type(tmp_path, concepts):
+    path = _write(tmp_path, LONG_CSV, name="long.csv")
+    session = SetupSession.start(path, concepts)
+    asked = {q.key: q for q in run(session, LONG)}
+    assert asked["long_type_column"].suggestion == "type"
+    assert asked["long_value_column"].suggestion == "value"
+    help_text = asked["long_value_column"].help
+    assert "glucose, steps, note" in help_text and "sample" in help_text and "unselected" in help_text
+    assert "type 'glucose'" in asked["map_column:type=glucose"].prompt
+    assert asked["map_column:type=glucose"].samples == ("101", "99", "110")
+    observations = session.to_mapping()["tables"][0]["observations"]
+    assert [(o["stream_id"], o["column"], o["where"]) for o in observations] == [
+        ("glucose", ["value"], {"column": ["type"], "equals": "glucose"}),
+        ("steps", ["value"], {"column": ["type"], "equals": "steps"})]
+    result = ingest_source(SourceConfig.from_mapping(session.to_mapping()), path.parent, concepts)
+    assert sorted(result.observations.groupby("stream_id").size().items()) == [("glucose", 3), ("steps", 1)]
+    assert list(result.unselected_values["value"]) == ["note"]  # skipped types are recorded, not ingested
+
+
+def test_a_file_without_a_type_column_is_not_long(source_file, concepts):
+    session = SetupSession.start(source_file, concepts)
+    asked = {q.key: q for q in run(session, BASIC)}
+    assert asked["long_type_column"].suggestion == "no"
+    assert "long_value_column" not in asked
+    assert "where" not in session.to_mapping()["tables"][0]["observations"][0]
+
+
+def test_type_values_from_every_file_of_a_folder_are_listed(tmp_path, concepts):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "user_1.csv").write_text("time,metric,value\n2024-03-01 08:00:00,heart_rate,70\n"
+                                     "2024-03-01 08:01:00,heart_rate,71\n", encoding="utf-8")
+    (root / "user_2.csv").write_text("time,metric,value\n2024-03-01 08:00:00,heart_rate,80\n"
+                                     "2024-03-01 08:00:00,Glucose (mg/dL),101\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    asked = {q.key: q for q in run(session, {"1/timezone": "local", "1/participant_id_column": "file path",
+                                             "1/unit:type=heart_rate": "/min",
+                                             "1/map_column:type=Glucose (mg/dL)": "glucose_interstitial"})}
+    assert "heart_rate, Glucose (mg/dL)" in asked["1/long_value_column"].help
+    assert asked["1/map_column:type=heart_rate"].suggestion == "heart_rate"  # read from the type value
+    assert asked["1/unit:type=Glucose (mg/dL)"].suggestion == "mg/dL"
+    assert not any(key.startswith("1/required:") for key in asked)  # a type value is not a column
+    streams = {o["stream_id"]: o for o in session.to_mapping()["tables"][0]["observations"]}
+    assert streams["glucose_mg_dl"]["where"] == {"column": ["metric"], "equals": "Glucose (mg/dL)"}
+    result = ingest_source(SourceConfig.from_mapping(session.to_mapping()), root, concepts)
+    assert len(result.observations) == 4
+
+
+def test_a_type_column_needs_another_column_for_the_values(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, "participant,time,type\n1,2024-03-01 08:00:00,a\n"
+                                                   "1,2024-03-01 08:01:00,a\n"), concepts)
+    _at(session, "long_type_column", {"timezone": "local"})
+    with pytest.raises(AnswerError, match="another for the values"):
+        session.answer("type")
+
+
+def test_command_names_a_type_value_plainly(tmp_path, monkeypatch, capsys):
+    path = _write(tmp_path, LONG_CSV, name="long.csv")
+    _new_source(monkeypatch, ["", "", "", "", "", "", "local", "no", "", ""], str(path),
+                "--concepts", *map(str, syn.CONCEPT_FILES))
+    out = capsys.readouterr().out
+    assert "Which concept does type 'glucose' measure?" in out and "type=" not in out
+
+
+def test_type_values_are_matched_without_surrounding_spaces_as_ingestion_does(tmp_path, concepts):
+    path = _write(tmp_path, LONG_CSV.replace(",glucose,", ", glucose ,"), name="long.csv")
+    session = SetupSession.start(path, concepts)
+    run(session, LONG)
+    observations = session.to_mapping()["tables"][0]["observations"]
+    assert observations[0]["where"] == {"column": ["type"], "equals": "glucose"}
+    result = ingest_source(SourceConfig.from_mapping(session.to_mapping()), path.parent, concepts)
+    assert (result.observations["stream_id"] == "glucose").sum() == 3
+
+
+def test_a_wide_file_with_a_type_like_column_is_not_suggested_as_long(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,HR,Meal Type\n1,2024-03-01 08:00:00,70,Breakfast\n"
+                            "1,2024-03-01 08:05:00,72,Breakfast\n")
+    session = SetupSession.start(path, concepts)
+    _at(session, "long_type_column", {"timezone": "local"})
+    assert session.question.suggestion == "no"
+
+
+def test_error_codes_of_a_type_are_described_plainly(tmp_path, concepts):
+    session = SetupSession.start(_write(tmp_path, LONG_CSV, name="long.csv"), concepts)
+    run(session, {**LONG, "error_codes:type=glucose": "999", "error_codes_evidence:type=glucose": "data dictionary"})
+    assert "type=" not in yaml.safe_dump(session.to_mapping())
+
+
+def test_type_values_are_read_from_a_bounded_number_of_files(tmp_path, concepts):
+    from pghd_ready.core import setup_session
+    root = tmp_path / "s"
+    root.mkdir()
+    for n in range(setup_session.TYPE_SAMPLE_FILES + 3):
+        (root / f"user_{n:02d}.csv").write_text(f"time,metric,value\n2024-03-01 08:00:00,m{n},1\n"
+                                                f"2024-03-01 08:01:00,m{n},2\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    _at(session, "1/long_value_column", {"1/timezone": "local", "1/participant_id_column": "file path"})
+    listed = session.question.help.split("Types found: ", 1)[1].split(".", 1)[0].split(", ")
+    assert listed == [f"m{n}" for n in range(setup_session.TYPE_SAMPLE_FILES)]
+    assert f"{setup_session.TYPE_SAMPLE_FILES} files" in session.question.help
+
+
+def test_the_type_and_value_columns_must_be_in_every_file(tmp_path, concepts):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "user_1.csv").write_text("time,metric,value\n2024-03-01 08:00:00,steps,4\n2024-03-01 08:01:00,steps,5\n",
+                                     encoding="utf-8")
+    (root / "user_2.csv").write_text("time,value\n2024-03-01 08:00:00,4\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    _at(session, "1/long_type_column", {"1/timezone": "local", "1/participant_id_column": "file path"})
+    with pytest.raises(AnswerError, match="1 of 2 files"):
+        session.answer("metric")
+
+
+def test_a_column_named_no_keeps_its_samples(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,no,value\n1,2024-03-01 08:00:00,5,6\n1,2024-03-01 08:01:00,7,8\n")
+    session = SetupSession.start(path, concepts)
+    asked = {q.key: q for q in run(session, {"timezone": "local", "map_column:no": "heart_rate", "unit:no": "/min",
+                                             "map_column:value": "skip"})}
+    assert asked["long_type_column"].choices.count("no") == 1
+    assert asked["map_column:no"].samples == ("5", "7")

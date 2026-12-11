@@ -29,7 +29,7 @@ import yaml
 from .concepts import ConceptError, ConceptKind, ConceptRegistry, ValueType
 from .config import normalize_header
 from .units import is_known_unit
-from .source_inspection import InspectionError, inspect_source
+from .source_inspection import MAX_PREVIEW_ROWS, InspectionError, inspect_source
 
 SAMPLE_ROWS = 20
 SHOWN_SAMPLES = 3
@@ -41,6 +41,11 @@ _OFFSET_RE = re.compile(r"(?:Z|[+-]\d{2}:?\d{2})$")
 _SOURCE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
 _ID_WORDS = ("participant", "subject", "patient", "user", "person", "pid", "id")
 _TIME_WORDS = ("timestamp", "datetime", "date", "time", "recorded")
+_TYPE_WORDS = ("type", "variable", "measure", "metric", "parameter", "kind", "category")
+_VALUE_WORDS = ("value", "result", "reading", "amount")
+TYPE_SAMPLE_FILES = 20  # files read to list the types of a long export
+TYPE_MARK = "type="  # an item of a long export: the readings of one type value, e.g. 'type=steps'
+NO = "no"
 # Candidate timestamp formats, tried against the sample; "ISO8601" is pandas' ISO 8601 parser.
 TIMESTAMP_FORMATS = (
     "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
@@ -100,6 +105,7 @@ class Question:
     suggestion_detail: str | None = None  # explains the suggestion, e.g. the suggested concept's description
     key: str = ""
     table: int | None = None  # 1-based table number; None for questions about the whole source
+    subject: str = ""  # what a mapping question is about, for display, e.g. "'HR'" or "type 'steps'"
 
     def __post_init__(self) -> None:
         if not self.key:
@@ -287,6 +293,34 @@ def _parse(values: list[str], fmt: str) -> pd.Series:
         raise AnswerError(f"'{fmt}' is not a valid date and time format ({exc}).") from exc
 
 
+def _type_samples(root: Path, files: list[str], sheet: str | None, header_row: int, type_column: str,
+                  value_column: str | None) -> dict[str, list[str]]:
+    """Each type value in a long export, in order of first appearance, with sample values of its readings.
+
+    Read from the first rows (at most MAX_PREVIEW_ROWS) of the first TYPE_SAMPLE_FILES files only, so rare
+    types can be missing. Type values are trimmed, as ingestion trims them before comparing.
+    """
+    found: dict[str, list[str]] = {}
+    for rel in files[:TYPE_SAMPLE_FILES]:
+        try:
+            report = inspect_source(root / rel, sheet=sheet, header_row=header_row, preview_rows=MAX_PREVIEW_ROWS,
+                                    scan_rows=MAX_PREVIEW_ROWS)
+        except InspectionError:
+            continue  # already read at this line; a later problem shows up at ingestion
+        at = {c["normalized_name"]: c["column"] for c in report["header"]["columns"]}
+        type_at = at.get(normalize_header(type_column))
+        value_at = at.get(normalize_header(value_column)) if value_column else None
+        for record in report["preview"]:
+            cells = {c["column"]: c for c in record["cells"] if c["value"] not in (None, "")}
+            label = _sample_text(cells[type_at]).strip() if type_at in cells else ""
+            if not label:
+                continue
+            values = found.setdefault(label, [])
+            if value_at in cells:
+                values.append(_sample_text(cells[value_at]))
+    return found
+
+
 def _name_pattern(rel: str) -> str:
     """A path with its numbers blanked out: files with the same pattern usually share a layout."""
     return re.sub(r"\d+", "#", rel)
@@ -444,7 +478,8 @@ class SetupSession:
 
     # ----------------------------------------------------------------- rendering
     def to_mapping(self) -> dict[str, Any]:
-        """The source configuration as a mapping. Contains column names and answers only, never sample values."""
+        """The source configuration as a mapping. Contains column names, the type labels of a long export (each
+        confirmed by the analyst) and answers only, never other sample values."""
         if self.question is not None:
             raise AnswerError(f"Not finished: '{self.question.prompt}' is still unanswered.")
         out = _Rendered()
@@ -464,7 +499,7 @@ class SetupSession:
 
     def to_yaml(self) -> str:
         header = ("# Source configuration created with `pghd-ready new-source`.\n"
-                  "# Review every value before use; it contains column names and your answers only.\n")
+                  "# Review every value before use; it contains column names, type labels and your answers only.\n")
         return header + yaml.safe_dump(self.to_mapping(), sort_keys=False, allow_unicode=True)
 
 
@@ -488,6 +523,7 @@ class _Table:
             {(None, group.header_row): group} if group.format == "csv" and not group.header_problem else {})
         self._headers: dict[str | None, tuple[int, list[str]]] = {None: (group.header_row, group.first_lines)}
         self.prefix = f"{number}/" if session.folder else ""
+        self._long_reads: dict[tuple[str, str | None], dict[str, list[str]]] = {}
 
     # ---- what the files contain, read with the chosen worksheet and header line
     @property
@@ -685,31 +721,104 @@ class _Table:
                 "all participants were recruited at one site in Berlin")
 
     def column_questions(self):
-        """Concept, unit and always-asked details for every remaining column."""
-        for col in self._value_columns():
-            suggested = self._suggest_concept(col)
+        """For a long export, its type and value columns; then concept, unit and always-asked details for every
+        remaining column, or every type value."""
+        if self._kind() is ConceptKind.OBSERVATION:
+            yield from self._long_questions()
+            if not self.has("long_value_column") and self.get("long_type_column") != NO:
+                return
+        for col in self._items():
+            suggested = self._suggest_concept(self._name(col))
             verb = "measure" if self._kind() is ConceptKind.OBSERVATION else "describe"
             yield self.q(
-                f"map_column:{col}", f"Which concept does column '{col}' {verb}?",
-                f"Enter a concept ID, or '{SKIP}' to leave the column out"
+                f"map_column:{col}", f"Which concept does {self._called(col)} {verb}?",
+                f"Enter a concept ID, or '{SKIP}' to leave it out"
                 + (" (Enter also leaves it out when nothing is suggested)." if suggested is None else "."),
                 suggestion=suggested, samples=self._shown(col), choices=self._kind_concepts(col),
-                optional=True,
+                optional=True, subject=self._called(col).removeprefix("column "),
                 suggestion_detail=self.s.concepts.get(suggested).description if suggested else None)
             concept = self.get(f"map_column:{col}")
             if concept and self.s.concepts.get(concept).canonical_unit is not None:
                 stored = self.s.concepts.get(concept).canonical_unit
-                unit = self._suggest_unit(col, concept)
+                unit = self._suggest_unit(self._name(col), concept)
                 yield self.q(
-                    f"unit:{col}", f"Which unit is '{col}' recorded in?",
+                    f"unit:{col}", f"Which unit is {self._called(col)} recorded in?",
                     f"Use a UCUM unit code, e.g. mg/dL, /min or kg. {concept} is stored in {stored}; "
                     "other units are converted when a conversion is defined.",
                     suggestion=unit, samples=self._shown(col),
-                    suggestion_detail="stated in the column name" if unit else None)
+                    suggestion_detail=f"stated in the {'type' if self._type_of(col) else 'column'} name"
+                    if unit else None)
                 if self.has(f"unit:{col}"):
                     yield from self._detail_questions(col, self.get(f"unit:{col}"))
             elif concept:
                 yield from self._detail_questions(col, None)
+
+    def _long_questions(self):
+        """Is this a long export (one column says what each reading is)? Then which column holds the values."""
+        pid, ts = self.get("participant_id_column"), self.get("timestamp_column")
+        candidates = tuple(c for c in self.columns if c not in (pid, ts))
+        suggested = self._suggest_type_column(candidates)
+        yield self.q(
+            "long_type_column", "Does one column say what each reading is, as in a long export (e.g. a column "
+            "'type' with heart_rate, steps)? Enter that column, or 'no'.",
+            "In a long export every reading has its own row: one column names the kind of reading and another "
+            "holds the value. Suggested from the column names and repeated values in the sample.",
+            suggestion=suggested, samples=self._shown(suggested) if suggested != NO else (),
+            choices=candidates + ((NO,) if NO not in candidates else ()))
+        type_col = self.get("long_type_column")
+        if type_col in (None, NO):
+            return
+        values = tuple(c for c in candidates if c != type_col)
+        value_col = self._suggest_value_column(values)
+        yield self.q(
+            "long_value_column", "Which column holds the values?",
+            f"Types found: {', '.join(self._type_samples())}. This list comes from a sample (the first "
+            f"{MAX_PREVIEW_ROWS} rows of each file, in at most {TYPE_SAMPLE_FILES} files): rare types may be "
+            "missing. Ingestion records any type you do not map in its list of unselected values, so nothing is "
+            "lost silently.", suggestion=value_col, samples=self._shown(value_col), choices=values)
+
+    def _long(self) -> bool:
+        return self.get("long_type_column") not in (None, NO)
+
+    def _type_samples(self, type_column: str | None = None) -> dict[str, list[str]]:
+        key = ((type_column, None) if type_column
+               else (self.get("long_type_column"), self.get("long_value_column")))
+        if key not in self._long_reads:
+            files = self._kept_files() if self.has("files") else self.group.files
+            self._long_reads[key] = _type_samples(self.s.root, files, self.get("sheet"),
+                                                  int(self.get("header_row")), *key)
+        return self._long_reads[key]
+
+    def _items(self) -> list[str]:
+        """What is mapped to concepts: the remaining columns, or in a long export each type value."""
+        if self._long():
+            return [TYPE_MARK + value for value in self._type_samples()]
+        return self._value_columns()
+
+    def _type_of(self, item: str) -> str | None:
+        """The type value of a long-export item, or None for a column."""
+        return item[len(TYPE_MARK):] if self._long() and item.startswith(TYPE_MARK) else None
+
+    def _name(self, item: str) -> str:
+        """The text suggestions are read from: the column name, or the type value."""
+        value = self._type_of(item)
+        return item if value is None else value
+
+    def _called(self, item: str) -> str:
+        value = self._type_of(item)
+        return f"column '{item}'" if value is None else f"type '{value}'"
+
+    def _suggest_type_column(self, candidates: tuple[str, ...]) -> str:
+        """A column named like 'type' whose sample values repeat, if another column is named like 'value'."""
+        for col in candidates:
+            samples = self._samples.get(col, [])
+            if (set(_words(col)) & set(_TYPE_WORDS) and len(set(samples)) < len(samples)
+                    and self._suggest_column(_VALUE_WORDS, tuple(c for c in candidates if c != col))):
+                return col
+        return NO
+
+    def _suggest_value_column(self, values: tuple[str, ...]) -> str | None:
+        return self._suggest_column(_VALUE_WORDS, values) or (values[0] if len(values) == 1 else None)
 
     def _detail_questions(self, col: str, unit: str | None):
         """Always-asked details of one mapped column; nothing here is ever suggested.
@@ -718,7 +827,8 @@ class _Table:
         readings = self._kind() is ConceptKind.OBSERVATION
         if unit is not None and readings:
             yield self.q(
-                f"scale:{col}", f"Are the values in '{col}' scaled? Enter the factor that turns them into {unit}, "
+                f"scale:{col}", f"Are the values of {self._called(col)} scaled? Enter the factor that turns them "
+                f"into {unit}, "
                 "or press Enter if they are not scaled.",
                 "For example 0.1 for a column 'Activity x10' that stores MET multiplied by 10.",
                 samples=self._shown(col), optional=True)
@@ -727,7 +837,8 @@ class _Table:
                     f"scale:{col}", f"the scale factor {self.get(f'scale:{col}')}",
                     "data dictionary, column 'Activity x10'", "the column name says x10")
         yield self.q(
-            f"error_codes:{col}", f"Does the source document error codes for '{col}'? Enter them separated by "
+            f"error_codes:{col}", f"Does the source document error codes for {self._called(col)}? Enter them "
+            "separated by "
             "commas, or press Enter if there are none.",
             "For example 999 if the data dictionary says 999 means 'calculation error'. Such values are flagged "
             "and left empty; the original stays in raw_value.", samples=self._shown(col), optional=True)
@@ -736,6 +847,8 @@ class _Table:
                          "Error codes are only applied when documented, e.g. data dictionary, section 'LDL'.")
         if readings:
             yield from self._origin_questions(col)
+        if self._type_of(col) is not None:
+            return  # a type value is not a column: whether every file has it is not asked
         found = self.layout.coverage.get(col, 0)
         yield self.q(
             f"required:{col}", f"Must every file contain the column '{col}'? (yes/no)",
@@ -745,7 +858,8 @@ class _Table:
 
     def _origin_questions(self, col: str):
         yield self.q(
-            f"sampling_origin:{col}", f"Were the readings in '{col}' recorded as measured (native), filled in between "
+            f"sampling_origin:{col}", f"Were the readings of {self._called(col)} recorded as measured (native), "
+            "filled in between "
             "real readings (interpolated), or is this unknown?",
             "Answer native, interpolated or unknown. Unknown is recorded honestly as unknown.", choices=ORIGINS)
         if self.get(f"sampling_origin:{col}") in ("native", "interpolated"):
@@ -800,6 +914,18 @@ class _Table:
             raise AnswerError(f"'{value}' is not one of the columns: {', '.join(q.choices)}.")
         if qid == "participant_id_regex":
             self._validate_regex(value)
+        if qid in ("long_type_column", "long_value_column") and value not in q.choices:
+            raise AnswerError(f"'{value}' is not one of the options: {', '.join(q.choices)}.")
+        if qid in ("long_type_column", "long_value_column") and value != NO:
+            found, files = self.layout.coverage.get(value, 0), len(self.group.files)
+            if found < files:
+                raise AnswerError(f"'{value}' is only in {found} of {files} files; in a long export every file "
+                                  "needs it. Set up the other files as their own table, or answer 'no'.")
+        if qid == "long_type_column" and value != NO:
+            if len(q.choices) < 3:
+                raise AnswerError("A long export needs a column for the type and another for the values.")
+            if not self._type_samples(value):
+                raise AnswerError(f"The sample has no values in '{value}'.")
         if qid == "participant_id_format" and value:
             if not (value.isdigit() and 1 <= int(value) <= MAX_PAD_WIDTH):
                 raise AnswerError(f"Enter a whole number from 1 to {MAX_PAD_WIDTH}, or press Enter for no padding.")
@@ -831,8 +957,8 @@ class _Table:
             self._validate_concept(qid.split(":", 1)[1], value)
         if qid.startswith("unit:"):
             self._validate_unit(self.get(f"map_column:{qid[len('unit:'):]}"), value)
-        if qid.startswith("map_column:") and not value and qid == f"map_column:{self._value_columns()[-1]}":
-            if not any(self.get(f"map_column:{c}") for c in self._value_columns()[:-1]):
+        if qid.startswith("map_column:") and not value and qid == f"map_column:{self._items()[-1]}":
+            if not any(self.get(f"map_column:{c}") for c in self._items()[:-1]):
                 raise AnswerError("Map at least one column to a concept; otherwise there is nothing to ingest.")
 
     def _validate_files(self, value: str) -> None:
@@ -939,7 +1065,12 @@ class _Table:
 
     # ---- suggestions
     def _shown(self, column: str | None) -> tuple[str, ...]:
-        return tuple(self._samples.get(column, [])[:SHOWN_SAMPLES]) if column else ()
+        """Sample values of a column, or of the readings of one type in a long export."""
+        if not column:
+            return ()
+        value = self._type_of(column)
+        samples = self._samples.get(column, []) if value is None else self._type_samples().get(value, [])
+        return tuple(samples[:SHOWN_SAMPLES])
 
     def _multi_file(self) -> bool:
         return self.s.folder and len(self.group.files) > 1
@@ -1120,29 +1251,35 @@ class _Table:
                                          f"Timestamps in table '{self.name}' are local clock time in {tz}."
                                          if self.s.folder else f"Timestamps are local clock time in {tz}.", out))
         observations = []
-        for col in self._value_columns():
+        for col in self._items():
             concept = self.get(f"map_column:{col}")
             if not concept:
                 continue
-            stream_id, n = snake(col), 1
+            base = snake(self._name(col))
+            stream_id, n = base, 1
             while stream_id in out.stream_ids:  # e.g. 'Heart Rate' and 'heart_rate'
                 n += 1
-                stream_id = f"{snake(col)}_{n}"
+                stream_id = f"{base}_{n}"
             out.stream_ids.add(stream_id)
-            obs: dict[str, Any] = {"stream_id": stream_id, "concept": concept, "column": [col]}
+            obs: dict[str, Any] = {"stream_id": stream_id, "concept": concept}
+            if self._type_of(col) is None:
+                obs["column"] = [col]
+            else:
+                obs["column"] = [self.get("long_value_column")]
+                obs["where"] = {"column": [self.get("long_type_column")], "equals": self._type_of(col)}
             if self.has(f"unit:{col}"):
                 obs["unit"] = self.get(f"unit:{col}")
             if self.get(f"scale:{col}"):
                 factor = float(self.get(f"scale:{col}"))
                 obs["scale"] = {"factor": factor, **self._basis(
                     f"scale:{col}", f"A-{stream_id.upper()}-SCALE",
-                    f"Values in '{col}' multiplied by {factor:g} give {obs['unit']}.", out)}
+                    f"Values of {self._called(col)} multiplied by {factor:g} give {obs['unit']}.", out)}
             obs.update(self._error_code_rules(col, stream_id, out))
             origin = self.get(f"sampling_origin:{col}")
             if origin != "unknown":
                 obs["sampling_origin"] = {"value": origin, **self._basis(
                     f"sampling_origin:{col}", f"A-{stream_id.upper()}-ORIGIN",
-                    f"Readings in '{col}' are {origin}.", out)}
+                    f"Readings of {self._called(col)} are {origin}.", out)}
             if self.get(f"required:{col}") == "yes":
                 obs["required"] = True
             observations.append(obs)
@@ -1184,7 +1321,7 @@ class _Table:
         codes = self._error_codes(col, self.get(f"error_codes:{col}"))
         flag = f"documented_error_code_{name}"
         out.flags[flag] = {"category": "documented_issue", "action": "set_null",
-                           "description": f"Value documented by the source as an error code in '{col}'.",
+                           "description": f"Value documented by the source as an error code in {self._called(col)}.",
                            "evidence": self.get(follow_up(f"error_codes:{col}", "evidence"))}
         return {"rules": [{"when": {"equals": codes[0]} if len(codes) == 1 else {"in": codes}, "flag": flag}]}
 
