@@ -163,7 +163,7 @@ def test_saved_configuration_contains_no_sample_values(tmp_path, concepts):
 def test_at_least_one_column_must_be_mapped(source_file, concepts):
     session = SetupSession.start(source_file, concepts)
     with pytest.raises(AnswerError, match="Map at least one column"):
-        run(session, {"timezone": "local", "map_column:HR": "", "map_column:Glucose": ""})
+        run(session, {"timezone": "local", "map_column:HR": "skip", "map_column:Glucose": "skip"})
 
 
 def test_unfinished_session_cannot_be_rendered(source_file, concepts):
@@ -317,3 +317,92 @@ def test_missing_default_registries_are_explained(tmp_path, source_file, monkeyp
     monkeypatch.setattr(cli, "TOOLKIT_ROOT", tmp_path / "elsewhere")
     assert _new_source(monkeypatch, [], str(source_file)) == 1
     assert "--concepts" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------- concept and unit suggestions
+def _mapping_questions(tmp_path, concepts, header, answers=None):
+    """Asked map_column/unit questions for a file with participant, time and the given measurement headers.
+
+    A last column, Extra, is always mapped so that the others may be skipped."""
+    values = ",".join("1" for _ in header)
+    path = _write(tmp_path, f"participant,time,{','.join(header)},Extra\n1,2024-03-01 08:00:00,{values},1\n")
+    session = SetupSession.start(path, concepts)
+    answers = {"timezone": "local", **{f"map_column:{h}": "skip" for h in header},
+               "map_column:Extra": "heart_rate", "unit:Extra": "/min", **(answers or {})}
+    return session, {q.id: q for q in run(session, answers)}
+
+
+@pytest.mark.parametrize("header, concept", [
+    ("HR", "heart_rate"),
+    ("Heart Rate", "heart_rate"),
+    ("Glucose (mg/dL)", "glucose_interstitial"),
+    ("Steps", "step_count"),
+    ("Intensity", "activity_intensity_level"),
+    ("Activity", None),  # several activity concepts fit equally well: no guess
+    ("Sensor A", None),
+    ("Minutes", None),   # words of a concept description are not enough
+    ("Monitor", None),
+    ("Count", None),     # one generic word is not enough
+    ("Rate", None),
+])
+def test_a_concept_is_suggested_only_when_one_clearly_fits(tmp_path, concepts, header, concept):
+    _, asked = _mapping_questions(tmp_path, concepts, [header])
+    q = asked[f"map_column:{header}"]
+    assert q.suggestion == concept
+    if concept:
+        assert concepts.get(concept).description in q.suggestion_detail
+    else:
+        assert q.suggestion_detail is None
+
+
+def test_a_suggested_concept_can_be_accepted_corrected_or_skipped(tmp_path, concepts):
+    session, _ = _mapping_questions(
+        tmp_path, concepts, ["HR", "Glucose", "Steps"],
+        {"map_column:HR": "", "unit:HR": "/min",  # Enter accepts heart_rate
+         "map_column:Glucose": "glucose_interstitial", "unit:Glucose": "mg/dL",
+         "map_column:Steps": "skip"})
+    observations = session.to_mapping()["tables"][0]["observations"]
+    assert [(o["column"], o["concept"]) for o in observations] == [(["HR"], "heart_rate"),
+                                                                   (["Glucose"], "glucose_interstitial"),
+                                                                   (["Extra"], "heart_rate")]
+
+
+@pytest.mark.parametrize("header, unit", [
+    ("Glucose (mmol/L)", "mmol/L"),
+    ("Glucose [mg/dl]", "mg/dL"),
+    ("HR (bpm)", "/min"),
+    ("Glucose", None),            # the header states no unit
+    ("Glucose (fasting)", None),  # bracketed text that is not a known unit
+    ("Glucose (1)", None),        # a label, not a unit
+    ("HR (min)", None),           # a known unit the concept cannot be converted from
+    ("HR (m)", None),             # ambiguous: minutes or metres
+])
+def test_a_unit_is_suggested_only_from_the_header(tmp_path, concepts, header, unit):
+    concept = "heart_rate" if header.startswith("HR") else "glucose_interstitial"
+    unit_answer = unit or ("/min" if concept == "heart_rate" else "mg/dL")
+    _, asked = _mapping_questions(tmp_path, concepts, [header],
+                                  {f"map_column:{header}": concept, f"unit:{header}": unit_answer})
+    assert asked[f"unit:{header}"].suggestion == unit
+
+
+def test_unknown_and_unconvertible_units_are_refused_and_can_be_re_entered(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,HR\n1,2024-03-01 08:00:00,70\n")
+    session = SetupSession.start(path, concepts)
+    run(session, {"timezone": "local", "map_column:HR": "heart_rate", "unit:HR": "/min"})
+    session.answers.pop("unit:HR")  # back at the unit question
+    assert session.question.id == "unit:HR"
+    with pytest.raises(AnswerError, match="not a unit the toolkit knows.*/min"):
+        session.answer("bpm")
+    with pytest.raises(AnswerError, match="cannot be converted"):
+        session.answer("mg/dL")
+    session.answer("/min")
+    assert session.question is None
+
+
+def test_command_shows_the_suggested_concept_description(tmp_path, source_file, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    answers = ["", "", "", "", "local", "", "/min", "", "mg/dL", ""]  # Enter accepts both concept suggestions
+    assert _new_source(monkeypatch, answers, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
+    out = capsys.readouterr().out
+    assert "Heart rate in beats per minute" in out
+    assert "press Enter to map 'HR' to heart_rate, or type 'skip'" in out
