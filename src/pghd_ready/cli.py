@@ -4,6 +4,8 @@
                       --concepts configs/concepts/shared.yaml configs/conditions/<condition>.yaml \
                       --data-root data/raw/<source> --out data/processed/<source>
 
+    pghd-ready new-source data/raw/<source>/<file>.csv [--concepts <registry YAML files>]
+
     pghd-ready profile --m1 data/processed/<source> --out data/processed/<source>/quality \
                        [--expected-interval STREAM=SECONDS ...] [--gap-factor 1.5]
 
@@ -18,10 +20,24 @@ The ``ingest`` command writes an ``ingestion_report.md`` to ``--out`` even when 
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 
 from .core.ingest import ingest_and_write
+
+# Repository checkout containing configs/ (used for default concept registries when run elsewhere).
+TOOLKIT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _default_concept_files() -> list[Path]:
+    """configs/concepts/shared.yaml plus every configs/conditions/*.yaml: here, else in the toolkit checkout."""
+    for root in (Path.cwd(), TOOLKIT_ROOT):
+        shared = root / "configs" / "concepts" / "shared.yaml"
+        if shared.is_file():
+            return [shared, *sorted((root / "configs" / "conditions").glob("*.yaml"))]
+    raise FileNotFoundError("no configs/concepts/shared.yaml found in this folder or the toolkit; "
+                            "pass the concept registry files with --concepts.")
 
 
 def _ingest(args: argparse.Namespace) -> int:
@@ -48,6 +64,75 @@ def _agree(args: argparse.Namespace) -> int:
         return 1
     print(f"Stream agreement SUCCESS: {result.summary['n_pairs']} pairs")
     print(f"Report: {args.out / 'agreement_report.md'}")
+    return 0
+
+
+def _ask(question) -> str:
+    print()
+    print(question.prompt)
+    print(f"  {question.help}")
+    if question.samples:
+        print(f"  Sample values (shown here only, never saved): {', '.join(question.samples)}")
+    if question.choices and len(question.choices) <= 12:
+        print(f"  Options: {', '.join(question.choices)}")
+    if question.suggestion is not None:
+        print(f"  Suggested: {question.suggestion}  (press Enter to accept, or type a correction)")
+    return input("> ")
+
+
+def _new_source(args: argparse.Namespace) -> int:
+    from .core.concepts import ConceptRegistry
+    from .core.setup_session import AnswerError, SetupError, SetupSession
+
+    if args.out is not None and args.out.exists():
+        print(f"new-source FAILED: {args.out} already exists; it is never overwritten.", file=sys.stderr)
+        return 1
+    try:
+        if args.concepts is None:
+            args.concepts = _default_concept_files()
+        session = SetupSession.start(args.path, ConceptRegistry.from_yaml_files(args.concepts))
+    except SetupError as exc:
+        print(f"new-source FAILED: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"new-source FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+    print(f"Setting up a source configuration for {args.path}.")
+    print(f"Concepts are taken from: {', '.join(map(str, args.concepts))}")
+    print("Sample values are shown on screen to help you; the saved file contains only column names and answers.")
+    try:
+        while session.question is not None:
+            try:
+                session.answer(_ask(session.question))
+            except AnswerError as exc:
+                print(f"  Not accepted: {exc}")
+        out = args.out
+        while out is None:
+            default = Path("configs") / "sources" / f"{session.answers['source_name']}.yaml"
+            print(f"\nWhere should the configuration be saved?\n  Suggested: {default}  (press Enter to accept)")
+            candidate = Path(input("> ").strip() or default)
+            if candidate.exists():
+                print(f"  Not accepted: {candidate} already exists; it is never overwritten.")
+            else:
+                out = candidate
+    except (EOFError, KeyboardInterrupt):
+        print("\nnew-source stopped before the end. Nothing was saved.", file=sys.stderr)
+        return 1
+    text = session.to_yaml()
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("x", encoding="utf-8") as fh:  # "x": fail rather than overwrite
+            fh.write(text)
+    except OSError as exc:
+        print(f"new-source FAILED: could not save {out}: {exc}. Your answers were not saved; the configuration "
+              "is printed below so it is not lost.", file=sys.stderr)
+        print(text)
+        return 1
+    q = shlex.quote
+    print(f"\nSaved: {out}")
+    print("Review the file, then ingest with:")
+    print(f"  pghd-ready ingest --source {q(str(out))} --concepts {' '.join(q(str(c)) for c in args.concepts)} "
+          f"--data-root {q(str(args.path.parent))} --out <output directory>")
     return 0
 
 
@@ -172,6 +257,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--encoding", default="utf-8-sig", help="CSV text encoding (default: utf-8-sig)")
     p.add_argument("--json", action="store_true", help="emit the inspection report as JSON")
     p.set_defaults(func=_inspect)
+    p = sub.add_parser("new-source", help="Create a source configuration for a local CSV file, one question at a time.")
+    p.add_argument("path", type=Path, help="local CSV source file")
+    p.add_argument("--concepts", type=Path, nargs="+",
+                   help="concept registry YAML files to map columns to (as for ingest); default: "
+                        "configs/concepts/shared.yaml plus all configs/conditions/*.yaml")
+    p.add_argument("--out", type=Path, help="where to save the configuration; never overwritten (default: asked)")
+    p.set_defaults(func=_new_source)
     p = sub.add_parser("profile", help="Descriptive data-quality profile of a finished ingestion run.")
     p.add_argument("--m1", required=True, type=Path, help="Ingestion output directory (e.g. data/processed/<source>)")
     p.add_argument("--out", required=True, type=Path, help="output directory (should be git-ignored)")
