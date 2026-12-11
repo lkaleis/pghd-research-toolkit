@@ -3,7 +3,7 @@ name: Synthetic tests
 on:
   pull_request:
   push:
-    branches: ["**"]
+    branches: [main]
 
 permissions:
   contents: read
