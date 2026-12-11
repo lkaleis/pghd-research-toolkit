@@ -2,7 +2,7 @@
 
 Writing a source configuration by hand is the main hurdle for new users. We will add a guided setup wizard: a terminal wizard first, with any later browser screen built on the same engine. The wizard writes an ordinary YAML source configuration that the analyst keeps, reviews and versions. It does not store settings of its own. YAML stays the single source of truth, so configurations remain readable, diffable in Git and reproducible however they were produced.
 
-The wizard fills in plain file facts (paths, delimiter, header row, column names). It may *suggest* values it reads from a bounded sample, such as identifier and timestamp columns, timestamp format, concept matches and units stated in headers. Each suggestion needs the analyst's explicit confirmation. It never suggests meanings a sample cannot reveal: timezone, date shifting, scale factors, error codes and sampling origin are always asked. Saved files never contain sample data values.
+The wizard fills in plain file facts (paths, delimiter, header row, column names). It may *suggest* values it reads from a bounded sample, such as identifier and timestamp columns, timestamp format, concept matches and units stated in headers. Each suggestion needs the analyst's explicit confirmation. It never suggests meanings a sample cannot reveal: timezone, date shifting, scale factors, error codes and sampling origin are always asked. Saved files never contain participant data values; column names and the type labels of a long export (e.g. `glucose` in a `type` column) are written as confirmed by the analyst.
 
 ## Considered Options
 

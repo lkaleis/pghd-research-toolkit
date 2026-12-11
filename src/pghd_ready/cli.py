@@ -76,8 +76,7 @@ def _ask(question) -> str:
     if question.choices and len(question.choices) <= 12:
         print(f"  Options: {', '.join(question.choices)}")
     if question.suggestion is not None and question.optional and question.id.startswith("map_column:"):
-        column = question.id.split(":", 1)[1]
-        print(f"  Suggested: {question.suggestion}  (press Enter to map '{column}' to {question.suggestion}, "
+        print(f"  Suggested: {question.suggestion}  (press Enter to map {question.subject} to {question.suggestion}, "
               "or type 'skip' to leave it out, or type another concept)")
     elif question.suggestion is not None:
         print(f"  Suggested: {question.suggestion}  (press Enter to accept, or type a correction)")
