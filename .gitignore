@@ -243,6 +243,7 @@ docs/*
 !docs/stream_agreement.md
 !docs/source_inspection.md
 !docs/readiness_checks.md
+!docs/adr/
 planning/
 
 # Participant-level generated reports
