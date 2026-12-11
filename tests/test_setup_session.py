@@ -9,7 +9,7 @@ from pghd_ready import cli
 from pghd_ready.core.concepts import ConceptRegistry
 from pghd_ready.core.config import SourceConfig
 from pghd_ready.core.ingest import ingest_source
-from pghd_ready.core.setup_session import AnswerError, SetupSession
+from pghd_ready.core.setup_session import AnswerError, SetupError, SetupSession
 
 import synthetic_sources as syn
 
@@ -46,7 +46,7 @@ def run(session, answers):
         q = session.question
         asked.append(q)
         default = "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], "")
-        session.answer(answers.get(q.id, default))
+        session.answer(answers.get(q.key, answers.get(q.id, default)))
     return asked
 
 
@@ -675,3 +675,197 @@ def test_an_attribute_concept_already_used_is_not_suggested_again(tmp_path, conc
 def test_the_date_shift_question_fits_a_file_without_times(tmp_path, concepts):
     _, asked, _ = _profile(tmp_path, concepts, {"unit:Age": "a"})
     assert "weekdays" not in asked["date_shifted"].help
+
+
+# ---------------------------------------------------------------------------- folders, several tables
+def _study(tmp_path):
+    """A fictional study folder: one file per participant, an app export and a profile file."""
+    root = tmp_path / "my_study"
+    for n, rows in (("01", "2024-03-01 08:00:00,70\n2024-03-01 08:01:00,72\n"), ("02", "2024-03-01 09:00:00,80\n")):
+        (root / "device" / f"user_{n}").mkdir(parents=True)
+        (root / "device" / f"user_{n}" / f"user_{n}.csv").write_text("Timestamp,HR\n" + rows, encoding="utf-8")
+    (root / "app").mkdir()
+    (root / "app" / "app.csv").write_text("user,recorded_at,Steps\n1,2024-03-01 08:00:00,100\n1,2024-03-01 08:05:00,120\n",
+                                          encoding="utf-8")
+    (root / "profile.csv").write_text("subject,Sex\n1,F\n2,M\n", encoding="utf-8")
+    return root
+
+
+# Tables are numbered in path order: 1 app/app.csv, 2 device/user_*/user_*.csv, 3 profile.csv.
+STUDY = {"source_name": "", "1/timezone": "local", "2/timezone": "local",
+         "1/participant_id_format": "3", "2/participant_id_format": "3", "3/participant_id_format": "3",
+         "2/unit:HR": "/min", "1/unit:Steps": "{steps}"}
+
+
+def test_a_folder_becomes_one_table_per_file_layout(tmp_path, concepts):
+    root = _study(tmp_path)
+    session = SetupSession.start(root, concepts)
+    asked = {q.key: q for q in run(session, STUDY)}
+    assert asked["source_name"].suggestion == "my_study"
+    assert asked["2/files"].suggestion == "device/user_*/user_*.csv"
+    assert asked["1/files"].suggestion == "app/app.csv" and asked["3/files"].suggestion == "profile.csv"
+    assert asked["2/table_name"].suggestion == "device"
+    assert asked["2/participant_id_column"].suggestion == "file path"
+    assert asked["2/participant_id_regex"].suggestion == r"user_(\d+)"
+    assert "device/user_01/user_01.csv -> 01" in asked["2/participant_id_regex"].suggestion_detail
+    assert asked["1/participant_id_column"].suggestion == "user"
+    assert asked["3/table_kind"].suggestion == "participants"
+    assert sum(q.key == "date_shifted" for q in asked.values()) == 1  # once for the whole source
+
+    config = SourceConfig.from_mapping(yaml.safe_load(session.to_yaml()))
+    assert [t.name for t in config.tables] == ["app", "device", "profile"]
+    assert config.tables[1].glob == "device/user_*/user_*.csv"
+    assert config.tables[1].participant_id.regex == r"user_(\d+)"
+    result = ingest_source(config, root, concepts)
+    hr = result.observations.query("stream_id == 'hr'")
+    assert sorted(hr["participant_id"].unique()) == ["my_study:001", "my_study:002"] and len(hr) == 3
+    assert result.observations.query("stream_id == 'steps'")["participant_id"].unique().tolist() == ["my_study:001"]
+    assert sorted(result.participant_attributes["participant_id"]) == ["my_study:001", "my_study:002"]
+
+
+def test_a_table_can_be_left_out_but_not_all_of_them(tmp_path, concepts):
+    root = _study(tmp_path)
+    session = SetupSession.start(root, concepts)
+    run(session, {**STUDY, "1/include": "no", "3/include": "no"})
+    assert [t["name"] for t in session.to_mapping()["tables"]] == ["device"]
+    session = SetupSession.start(root, concepts)
+    with pytest.raises(AnswerError, match="at least one table"):
+        run(session, {**STUDY, "1/include": "no", "2/include": "no", "3/include": "no"})
+
+
+def test_a_pattern_that_catches_other_files_suggests_excluding_them(tmp_path, concepts):
+    root = _study(tmp_path)
+    (root / "device" / "user_02" / "user_02_backup.csv").write_text("Timestamp,HR\n2024-03-01 09:00:00,80\n",
+                                                                     encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    # tables: 1 app, 2 device, 3 the backup file (its own layout), 4 profile
+    asked = {q.key: q for q in run(session, {**STUDY, "2/files": "device/*/*.csv", "3/include": "no",
+                                             "4/participant_id_format": "3"})}
+    assert asked["2/exclude"].suggestion == "device/user_02/user_02_backup.csv"
+    table = session.to_mapping()["tables"][1]
+    assert table["files"] == {"glob": "device/*/*.csv", "exclude": ["device/user_02/user_02_backup.csv"]}
+
+
+@pytest.mark.parametrize("key, bad, reason", [
+    ("1/files", "nothing/*.csv", "No files"),
+    ("1/files", "../elsewhere.csv", "inside"),
+    ("2/participant_id_regex", r"patient_(\d+)", "does not match"),
+    ("2/participant_id_regex", r"user_\d+", "one group"),
+    ("1/participant_id_format", "x", "whole number"),
+    ("2/table_name", "app", "already"),
+])
+def test_invalid_folder_answers_are_refused(tmp_path, concepts, key, bad, reason):
+    session = SetupSession.start(_study(tmp_path), concepts)
+    while session.question.key != key:
+        q = session.question
+        session.answer(STUDY.get(q.key, "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], "")))
+    with pytest.raises(AnswerError, match=reason):
+        session.answer(bad)
+
+
+def test_tables_cannot_mix_local_clock_time_and_a_timezone(tmp_path, concepts):
+    session = SetupSession.start(_study(tmp_path), concepts)
+    with pytest.raises(AnswerError, match="local clock time"):
+        run(session, {**STUDY, "2/timezone": "Europe/Berlin"})
+
+
+def test_a_participant_concept_comes_from_one_table_only(tmp_path, concepts):
+    root = _study(tmp_path)
+    (root / "baseline.csv").write_text("subject,Gender\n1,F\n2,M\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    with pytest.raises(AnswerError, match="already mapped"):
+        # tables: 1 app, 2 baseline (Gender), 3 device, 4 profile (Sex)
+        run(session, {**STUDY, "2/participant_id_format": "3", "3/participant_id_format": "3",
+                      "4/participant_id_format": "3", "3/timezone": "local", "3/unit:HR": "/min",
+                      "2/map_column:Gender": "sex", "4/map_column:Sex": "sex"})
+
+
+def test_command_accepts_a_folder(tmp_path, monkeypatch, capsys):
+    root = _study(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    session_answers = []
+    session = SetupSession.start(root, ConceptRegistry.from_yaml_files(syn.CONCEPT_FILES))
+    while session.question is not None:
+        q = session.question
+        answer = STUDY.get(q.key, "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], ""))
+        session_answers.append(answer)
+        session.answer(answer)
+    assert _new_source(monkeypatch, session_answers + [""], str(root), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
+    out = capsys.readouterr().out
+    assert f"--data-root {root}" in out
+    assert (tmp_path / "configs" / "sources" / "my_study.yaml").is_file()
+
+
+def test_a_file_the_wizard_cannot_read_is_named_and_left_out(tmp_path, concepts):
+    root = _study(tmp_path)
+    (root / "notes.csv").write_text("subject,value,value\n1,2,3\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    # tables: 1 app, 2 device, 3 notes (unreadable), 4 profile
+    asked = {q.key: q for q in run(session, {**STUDY, "4/participant_id_format": "3"})}
+    assert "notes.csv" in asked["3/include"].prompt and "repeated" in asked["3/include"].prompt
+    assert asked["3/include"].choices == ("no",)
+    assert [t["name"] for t in session.to_mapping()["tables"]] == ["app", "device", "profile"]
+    with pytest.raises(AnswerError, match="cannot be set up"):
+        fresh = SetupSession.start(root, concepts)
+        run(fresh, {**STUDY, "3/include": "yes"})
+
+
+def test_columns_that_differ_only_in_spacing_or_case_are_one_column(tmp_path, concepts):
+    root = tmp_path / "s"
+    for n, header in (("1", "Timestamp,Sensor B "), ("2", "Timestamp,sensor b")):
+        (root / f"p{n}").mkdir(parents=True)
+        (root / f"p{n}" / "data.csv").write_text(f"{header}\n2024-03-01 08:00:00,5\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    assert session.tables[0].columns == ["Timestamp", "Sensor B "]
+    assert session.tables[0].group.coverage["Sensor B "] == 2
+
+
+def test_leaving_out_every_readable_table_is_refused_even_when_an_unreadable_file_comes_last(tmp_path, concepts):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "a.csv").write_text("user,Timestamp,HR\n1,2024-03-01 08:00:00,60\n", encoding="utf-8")
+    (root / "z.csv").write_text("x,x\n1,2\n", encoding="utf-8")  # repeated columns: cannot be set up
+    session = SetupSession.start(root, concepts)
+    session.answer("study")
+    assert session.question.key == "1/include"
+    with pytest.raises(AnswerError, match="at least one table"):
+        session.answer("no")
+
+
+def test_a_folder_with_only_unreadable_files_is_refused_up_front(tmp_path, concepts):
+    root = tmp_path / "s"
+    root.mkdir()
+    (root / "z.csv").write_text("x,x\n1,2\n", encoding="utf-8")
+    with pytest.raises(SetupError, match="none of the CSV files"):
+        SetupSession.start(root, concepts)
+
+
+def _at(session, key, answers):
+    """Answer until the question with this key is asked."""
+    while session.question.key != key:
+        q = session.question
+        session.answer(answers.get(q.key, "" if q.suggestion is not None else NEUTRAL.get(q.id.split(":")[0], "")))
+
+
+def test_an_exclusion_that_leaves_no_files_is_refused(tmp_path, concepts):
+    session = SetupSession.start(_study(tmp_path), concepts)
+    _at(session, "2/exclude", {**STUDY, "1/include": "no"})
+    with pytest.raises(AnswerError, match="no files"):
+        session.answer("user_*.csv")
+
+
+def test_a_file_pattern_cannot_reach_into_another_tables_files(tmp_path, concepts):
+    session = SetupSession.start(_study(tmp_path), concepts)
+    _at(session, "2/exclude", {**STUDY, "1/include": "no", "2/files": "**/*.csv"})
+    with pytest.raises(AnswerError, match="own table"):
+        session.answer("skip")
+
+
+def test_the_id_examples_use_the_files_that_are_kept(tmp_path, concepts):
+    root = _study(tmp_path)
+    (root / "device" / "user_03").mkdir()
+    (root / "device" / "user_03" / "user_03.csv").write_text("Timestamp,HR\n2024-03-01 08:00:00,70\n", encoding="utf-8")
+    session = SetupSession.start(root, concepts)
+    _at(session, "2/participant_id_regex", {**STUDY, "1/include": "no", "2/exclude": "device/user_01/user_01.csv"})
+    detail = session.question.suggestion_detail or ""
+    assert "user_02" in detail and "user_01" not in detail

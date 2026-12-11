@@ -138,7 +138,7 @@ def _new_source(args: argparse.Namespace) -> int:
     print(f"\nSaved: {out}")
     print("Review the file, then ingest with:")
     print(f"  pghd-ready ingest --source {q(str(out))} --concepts {' '.join(q(str(c)) for c in args.concepts)} "
-          f"--data-root {q(str(args.path.parent))} --out <output directory>")
+          f"--data-root {q(str(args.path if args.path.is_dir() else args.path.parent))} --out <output directory>")
     return 0
 
 
@@ -263,8 +263,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--encoding", default="utf-8-sig", help="CSV text encoding (default: utf-8-sig)")
     p.add_argument("--json", action="store_true", help="emit the inspection report as JSON")
     p.set_defaults(func=_inspect)
-    p = sub.add_parser("new-source", help="Create a source configuration for a local CSV file, one question at a time.")
-    p.add_argument("path", type=Path, help="local CSV source file")
+    p = sub.add_parser("new-source", help="Create a source configuration for a local CSV file or folder, one question at a time.")
+    p.add_argument("path", type=Path, help="local CSV file, or a folder of CSV files")
     p.add_argument("--concepts", type=Path, nargs="+",
                    help="concept registry YAML files to map columns to (as for ingest); default: "
                         "configs/concepts/shared.yaml plus all configs/conditions/*.yaml")
