@@ -34,14 +34,24 @@ def source_file(tmp_path):
     return path
 
 
+# Answers to always-asked questions that tests do not care about (by question id prefix).
+NEUTRAL = {"date_shifted": "no", "sampling_origin": "unknown", "required": "no"}
+
+
 def run(session, answers):
-    """Answer every question: a scripted answer by question id, otherwise accept the suggestion (Enter)."""
+    """Answer every question: a scripted answer by question id, a neutral answer to always-asked questions,
+    otherwise accept the suggestion or leave an optional detail out (Enter)."""
     asked = []
     while session.question is not None:
         q = session.question
         asked.append(q)
-        session.answer(answers.get(q.id, ""))
+        session.answer(answers.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
     return asked
+
+
+def column(concept, unit):
+    """Typed answers for one mapped column: concept, unit, no scaling, no error codes, origin unknown, not required."""
+    return [concept, unit, "", "", "unknown", "no"]
 
 
 BASIC = {"timezone": "local", "map_column:HR": "heart_rate", "unit:HR": "/min",
@@ -99,6 +109,7 @@ def test_wrong_answers_are_refused_with_a_plain_reason(source_file, concepts):
     with pytest.raises(AnswerError, match="carry no UTC offset"):
         session.answer("offset")
     session.answer("local")
+    session.answer("no")  # dates not shifted
     with pytest.raises(AnswerError, match="not a known measurement concept"):
         session.answer("body_weight")
 
@@ -173,7 +184,7 @@ def test_unfinished_session_cannot_be_rendered(source_file, concepts):
 
 
 # ---------------------------------------------------------------------------- the new-source command
-ANSWERS = ["", "", "", "", "local", "heart_rate", "/min", "glucose_interstitial", "mg/dL"]
+ANSWERS = ["", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("glucose_interstitial", "mg/dL")]
 
 
 def _new_source(monkeypatch, lines, *args):
@@ -283,7 +294,7 @@ def test_only_csv_files_are_accepted_for_now(tmp_path, concepts, monkeypatch, ca
 
 
 # ---------------------------------------------------------------------------- default concept registries
-GLUCOSE_ANSWERS = ["", "", "", "", "local", "heart_rate", "/min", "glucose_interstitial", "mg/dL", ""]
+GLUCOSE_ANSWERS = ANSWERS + [""]
 
 
 def test_without_concepts_the_shared_and_all_condition_registries_are_used(tmp_path, source_file, monkeypatch, capsys):
@@ -307,7 +318,7 @@ def test_registries_in_the_current_folder_take_precedence(tmp_path, source_file,
     (tmp_path / "configs" / "conditions" / "study.yaml").write_text(
         "concepts:\n  blood_ketone: {kind: observation, value_type: numeric, canonical_unit: mmol/L, "
         "description: Ketone}\n", encoding="utf-8")
-    answers = ["", "", "", "", "local", "heart_rate", "/min", "blood_ketone", "mmol/L", ""]
+    answers = ["", "", "", "", "local", "no", *column("heart_rate", "/min"), *column("blood_ketone", "mmol/L"), ""]
     assert _new_source(monkeypatch, answers, str(source_file)) == 0
     assert "study.yaml" in capsys.readouterr().out
 
@@ -401,8 +412,147 @@ def test_unknown_and_unconvertible_units_are_refused_and_can_be_re_entered(tmp_p
 
 def test_command_shows_the_suggested_concept_description(tmp_path, source_file, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
-    answers = ["", "", "", "", "local", "", "/min", "", "mg/dL", ""]  # Enter accepts both concept suggestions
+    answers = ["", "", "", "", "local", "no", *column("", "/min"), *column("", "mg/dL"), ""]  # Enter accepts both
     assert _new_source(monkeypatch, answers, str(source_file), "--concepts", *map(str, syn.CONCEPT_FILES)) == 0
     out = capsys.readouterr().out
     assert "Heart rate in beats per minute" in out
     assert "press Enter to map 'HR' to heart_rate, or type 'skip'" in out
+
+
+# ---------------------------------------------------------------------------- always-asked details
+ACTIVITY_CSV = "participant,time,Activity x10,LDL\n1,2024-03-01 08:00:00,25,120\n1,2024-03-01 08:05:00,10,999\n"
+ACTIVITY = {"timezone": "local", "map_column:Activity x10": "physical_activity_met", "unit:Activity x10": "{MET}",
+            "map_column:LDL": "heart_rate", "unit:LDL": "/min"}  # LDL stands in for any numeric column
+
+
+def _activity(tmp_path, concepts, answers):
+    path = _write(tmp_path, ACTIVITY_CSV)
+    session = SetupSession.start(path, concepts)
+    asked = {q.id: q for q in run(session, {**ACTIVITY, **answers})}
+    config = SourceConfig.from_mapping(yaml.safe_load(session.to_yaml()))
+    return asked, session.to_mapping(), ingest_source(config, path.parent, concepts)
+
+
+def test_always_asked_questions_never_show_a_suggestion(tmp_path, concepts):
+    asked, _, _ = _activity(tmp_path, concepts, {
+        "scale:Activity x10": "0.1", "scale_documented:Activity x10": "yes", "scale_evidence:Activity x10": "Dictionary",
+        "error_codes:LDL": "999", "error_codes_evidence:LDL": "Dictionary",
+        "sampling_origin:LDL": "native", "sampling_origin_documented:LDL": "no",
+        "sampling_origin_rationale:LDL": "Device stores raw readings"})
+    always = [q for q in asked.values() if q.id.split(":")[0].startswith(
+        ("date_shifted", "scale", "error_codes", "sampling_origin", "required"))]
+    assert len(always) >= 12 and all(q.suggestion is None for q in always)
+
+
+@pytest.mark.parametrize("answer, shifted", [("yes", True), ("no", False)])
+def test_date_shifting_is_recorded(tmp_path, concepts, answer, shifted):
+    _, config, _ = _activity(tmp_path, concepts, {"date_shifted": answer})
+    assert config["temporal"]["date_shifted"] is shifted
+
+
+def test_a_documented_scale_factor_rescales_values(tmp_path, concepts):
+    _, config, result = _activity(tmp_path, concepts, {
+        "scale:Activity x10": "0.1", "scale_documented:Activity x10": "yes",
+        "scale_evidence:Activity x10": "Data dictionary: 'Activity x10' is MET x 10"})
+    obs = config["tables"][0]["observations"][0]
+    assert obs["scale"] == {"factor": 0.1, "basis": "documented",
+                            "evidence": "Data dictionary: 'Activity x10' is MET x 10"}
+    met = result.observations.query("stream_id == 'activity_x10'")["value"].tolist()
+    assert met == pytest.approx([2.5, 1.0])
+
+
+def test_an_assumed_scale_factor_is_recorded_as_an_assumption(tmp_path, concepts):
+    _, config, _ = _activity(tmp_path, concepts, {
+        "scale:Activity x10": "0.1", "scale_documented:Activity x10": "no",
+        "scale_rationale:Activity x10": "The column name says x10"})
+    scale = config["tables"][0]["observations"][0]["scale"]
+    assert scale["basis"] == "assumption"
+    assumption = config["annotations"]["assumptions"][scale["assumption_ids"][0]]
+    assert assumption["rationale"] == "The column name says x10" and "0.1" in assumption["statement"]
+
+
+def test_documented_error_codes_are_flagged_and_emptied(tmp_path, concepts):
+    _, config, result = _activity(tmp_path, concepts, {
+        "error_codes:LDL": "998, 999", "error_codes_evidence:LDL": "Data dictionary: 998/999 mean errors"})
+    rule = config["tables"][0]["observations"][1]["rules"][0]
+    flag = config["annotations"]["flags"][rule["flag"]]
+    assert rule["when"] == {"in": [998, 999]}
+    assert flag["category"] == "documented_issue" and flag["action"] == "set_null"
+    assert flag["evidence"] == "Data dictionary: 998/999 mean errors"
+    ldl = result.observations.query("stream_id == 'ldl'").sort_values("raw_value")
+    assert ldl["value"].isna().tolist() == [False, True]  # 120 kept, 999 emptied
+    assert rule["flag"] in ldl["quality_flags"].iloc[1] and ldl["raw_value"].iloc[1] == "999"
+
+
+@pytest.mark.parametrize("origin, expected", [("native", False), ("interpolated", True)])
+def test_a_declared_sampling_origin_needs_a_basis(tmp_path, concepts, origin, expected):
+    _, config, result = _activity(tmp_path, concepts, {
+        "sampling_origin:LDL": origin, "sampling_origin_documented:LDL": "yes",
+        "sampling_origin_evidence:LDL": "Device manual"})
+    assert config["tables"][0]["observations"][1]["sampling_origin"] == {
+        "value": origin, "basis": "documented", "evidence": "Device manual"}
+    assert result.observations.query("stream_id == 'ldl'")["is_interpolated"].tolist() == [expected, expected]
+
+
+def test_a_required_stream_is_recorded(tmp_path, concepts):
+    _, config, _ = _activity(tmp_path, concepts, {"required:LDL": "yes"})
+    observations = config["tables"][0]["observations"]
+    assert observations[1]["required"] is True and "required" not in observations[0]
+
+
+def test_leaving_out_optional_details_adds_no_empty_sections(tmp_path, concepts):
+    _, config, result = _activity(tmp_path, concepts, {})
+    assert "annotations" not in config
+    for obs in config["tables"][0]["observations"]:
+        assert set(obs) == {"stream_id", "concept", "column", "unit"}
+    assert result.observations["is_interpolated"].isna().all()  # unknown stays unknown
+
+
+@pytest.mark.parametrize("question, bad, reason", [
+    ("scale:Activity x10", "abc", "number"),
+    ("scale:Activity x10", "0", "positive"),
+    ("error_codes:LDL", "ERR", "numbers"),
+    ("sampling_origin:LDL", "maybe", "native, interpolated or unknown"),
+    ("required:LDL", "maybe", "yes or no"),
+    ("date_shifted", "", "needs an answer"),
+])
+def test_invalid_details_are_refused(tmp_path, concepts, question, bad, reason):
+    session = SetupSession.start(_write(tmp_path, ACTIVITY_CSV), concepts)
+    while session.question.id != question:
+        q = session.question
+        session.answer(ACTIVITY.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
+    with pytest.raises(AnswerError, match=reason):
+        session.answer(bad)
+
+
+@pytest.mark.parametrize("bad, reason", [(",", "at least one"), ("nan", "not a number"), ("inf", "not a number")])
+def test_error_codes_must_be_real_numbers(tmp_path, concepts, bad, reason):
+    session = SetupSession.start(_write(tmp_path, ACTIVITY_CSV), concepts)
+    while session.question.id != "error_codes:LDL":
+        q = session.question
+        session.answer(ACTIVITY.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
+    with pytest.raises(AnswerError, match=reason):
+        session.answer(bad)
+
+
+@pytest.mark.parametrize("bad", ["inf", "1e400", "-1", "nan"])
+def test_scale_factors_must_be_positive_and_finite(tmp_path, concepts, bad):
+    session = SetupSession.start(_write(tmp_path, ACTIVITY_CSV), concepts)
+    while session.question.id != "scale:Activity x10":
+        q = session.question
+        session.answer(ACTIVITY.get(q.id, NEUTRAL.get(q.id.split(":")[0], "")))
+    with pytest.raises(AnswerError, match="positive"):
+        session.answer(bad)
+
+
+def test_column_names_never_collide_with_follow_up_questions(tmp_path, concepts):
+    path = _write(tmp_path, "participant,time,LDL,LDL_evidence\n1,2024-03-01 08:00:00,120,7\n")
+    session = SetupSession.start(path, concepts)
+    asked = [q.id for q in run(session, {
+        "timezone": "local", "map_column:LDL": "heart_rate", "unit:LDL": "/min",
+        "map_column:LDL_evidence": "heart_rate", "unit:LDL_evidence": "/min",
+        "error_codes:LDL": "999", "error_codes_evidence:LDL": "see dictionary",
+        "error_codes:LDL_evidence": "998", "error_codes_evidence:LDL_evidence": "see page 2"})]
+    assert len(asked) == len(set(asked))
+    rules = [o["rules"][0]["when"] for o in session.to_mapping()["tables"][0]["observations"]]
+    assert rules == [{"equals": 999}, {"equals": 998}]
