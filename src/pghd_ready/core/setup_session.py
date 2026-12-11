@@ -20,7 +20,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 import pandas as pd
@@ -364,7 +364,9 @@ class SetupSession:
         self.answers: dict[str, str] = {}
         self.left_open: list[str] = []  # keys of questions left open, in the order they were left open
         self._to_replay: dict[str, str] = {}  # answers of a resumed draft not yet applied; applied as their questions come up
-        self.resume_notes: dict[str, str] = {}  # why an answer of a resumed draft was not accepted, by key
+        self._notes: dict[str, str] = {}  # shown with a question: e.g. why an earlier answer was not used again
+        self._asked: dict[str, tuple] = {}  # how each settled question looked (see _looks), by key
+        self._expected: dict[str, tuple] = {}  # how a question to replay looked when it was answered
         self.tables = [_Table(self, n, g) for n, g in enumerate(groups, 1)]
 
     @classmethod
@@ -462,21 +464,53 @@ class SetupSession:
     def leave_open(self) -> None:
         """Leave the current question open, to be answered later in a draft. Questions that depend on it are not
         asked until it is answered."""
-        self.left_open.append(self._current().key)
+        q = self._current()
+        self.left_open.append(q.key)
+        self._asked[q.key] = _looks(q)
         self._replay()
 
-    def take_resume_note(self, key: str) -> str | None:
-        """Why the resumed draft's answer to this question was not accepted; given once."""
-        return self.resume_notes.pop(key, None)
+    def answered(self) -> list["Answered"]:
+        """Each question answered or left open (value None), in question order."""
+        return [Answered(q.key, q.prompt, self.answers.get(q.key), q.table if self.folder else None)
+                for q in self._questions() if self.settled(q.key)]
+
+    def go_back(self, key: str) -> None:
+        """Ask an earlier question again. Later answers are kept and used again as their questions come up, unless
+        the new answer changes how such a question reads (e.g. its wording names the changed column): then it is
+        asked again, with the earlier answer shown in its note."""
+        keys = [a.key for a in self.answered()]
+        if key not in keys:
+            raise AnswerError(f"'{key}' is not an earlier question.")
+        for k in keys[keys.index(key):]:
+            value = self.answers.pop(k, None)  # None: it was left open
+            if k in self.left_open:
+                self.left_open.remove(k)
+            if k == key:
+                self._notes[k] = _earlier(value)
+            else:
+                self._to_replay[k] = value
+                self._expected[k] = self._asked.get(k)
+
+    def take_note(self, key: str) -> str | None:
+        """The note for this question, if any; given once."""
+        return self._notes.pop(key, None)
 
     def _replay(self) -> None:
-        """Apply the resumed draft's answers while the current question has one."""
+        """Apply saved answers (of a resumed draft, or after going back) while the current question has one."""
         while (q := self.question) is not None and q.key in self._to_replay:
             value = self._to_replay.pop(q.key)
+            expected = self._expected.pop(q.key, None)
+            if expected is not None and expected != _looks(q):
+                self._notes[q.key] = f"An earlier change affects this question. {_earlier(value)}"
+                return
+            if value is None:
+                self.left_open.append(q.key)
+                self._asked[q.key] = _looks(q)
+                continue
             try:
                 self._accept(q, value)
             except AnswerError as exc:
-                self.resume_notes[q.key] = f"Your earlier answer '{value}' was not accepted: {exc}"
+                self._notes[q.key] = f"Your earlier answer '{value}' was not accepted: {exc}"
                 return
 
     def _current(self) -> Question:
@@ -497,6 +531,7 @@ class SetupSession:
         if q.table is not None:
             self.tables[q.table - 1].validate(q, value)
         self.answers[q.key] = value
+        self._asked[q.key] = _looks(q)
 
     def _questions(self):
         """All questions in order; later questions depend on earlier answers."""
@@ -589,8 +624,11 @@ class SetupSession:
 
     def to_draft_mapping(self) -> dict[str, Any]:
         """A draft: the open questions and the answers so far, including those of a resumed draft not yet
-        applied again. Never sample values."""
-        not_yet_applied = {k: v for k, v in self._to_replay.items() if k not in self.answers}
+        applied again (but not answers set aside by going back). Never sample values."""
+        # answers of a resumed draft not yet applied are kept; answers set aside by going back are not, because a
+        # draft cannot record whether their questions still read the same: they are asked again on resuming
+        not_yet_applied = {k: v for k, v in self._to_replay.items()
+                           if k not in self.answers and k not in self._expected and v is not None}
         return {"draft": {"open_questions": self.open_questions(), "answers": {**self.answers, **not_yet_applied}}}
 
     def to_draft_yaml(self) -> str:
@@ -616,8 +654,29 @@ def _draft_answers(path: Path) -> dict[str, str]:
             for key, value in answers.items() if value is not None}
 
 
+def _looks(q: Question) -> tuple:
+    """What an answer was given to: a question that reads differently, or shows other sample values (e.g. another
+    value column), is asked again after going back. Kept in memory only, never saved."""
+    return q.prompt, q.help, q.suggestion, q.samples
+
+
+def _earlier(value: str | None) -> str:
+    if value is None:
+        return "Earlier you left this question open."
+    return f"Your earlier answer was '{value}'." if value else "Earlier you left this out (pressed Enter)."
+
+
 def _count(n: int, noun: str) -> str:
     return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
+class Answered(NamedTuple):
+    """A question answered (or left open: value None), as listed for going back."""
+
+    key: str
+    prompt: str
+    value: str | None
+    table: int | None  # table number in a folder with several tables, else None
 
 
 @dataclass
