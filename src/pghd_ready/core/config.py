@@ -23,6 +23,9 @@ from .annotations import AnnotationRegistry
 from .provenance import TransformBasis
 
 
+RESUME_HINT = "Finish it with: pghd-ready new-source <data> --resume <this file>"  # a draft from the wizard
+
+
 class ConfigError(ValueError):
     pass
 
@@ -541,6 +544,15 @@ class SourceConfig:
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any]) -> "SourceConfig":
+        if "draft" in data:  # a draft from `pghd-ready new-source`: never ingested
+            draft = data["draft"] if isinstance(data["draft"], Mapping) else {}
+            open_questions = draft.get("open_questions") or {}
+            listed = "; ".join(f"{key}: {prompt}" for key, prompt in dict(open_questions).items()) \
+                if isinstance(open_questions, Mapping) else ""
+            n = len(open_questions)
+            raise ConfigError(f"this is a draft with {n} open question{'' if n == 1 else 's'}, so it cannot be used yet. "
+                              f"{RESUME_HINT}."
+                              + (f" Open questions: {listed}" if listed else ""))
         _check_keys("source config", data,
                     {"source", "version", "description", "temporal", "annotations", "plugins", "event_schema", "tables"},
                     {"source", "version", "temporal", "tables"})

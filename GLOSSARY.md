@@ -21,7 +21,7 @@ The analyst's explicit acceptance or correction of a **Suggestion**, or answer t
 _Avoid_: approval, sign-off
 
 **Draft**:
-A **Source configuration** that still has unanswered questions; it can be resumed but not ingested.
+The saved answers and open questions of an unfinished **Source configuration**; it can be resumed but not ingested.
 _Avoid_: template, partial config
 
 **Trial run**:

@@ -27,7 +27,7 @@ import pandas as pd
 import yaml
 
 from .concepts import ConceptError, ConceptKind, ConceptRegistry, ValueType
-from .config import normalize_header
+from .config import RESUME_HINT, normalize_header
 from .units import is_known_unit
 from .source_inspection import MAX_PREVIEW_ROWS, InspectionError, inspect_source
 
@@ -361,6 +361,9 @@ class SetupSession:
         self.folder = folder
         self.name = name  # file stem or folder name; the suggested source name
         self.answers: dict[str, str] = {}
+        self.left_open: list[str] = []  # keys of questions left open, in the order they were left open
+        self._to_replay: dict[str, str] = {}  # answers of a resumed draft not yet applied; applied as their questions come up
+        self.resume_notes: dict[str, str] = {}  # why an answer of a resumed draft was not accepted, by key
         self.tables = [_Table(self, n, g) for n, g in enumerate(groups, 1)]
 
     @classmethod
@@ -378,6 +381,17 @@ class SetupSession:
             raise SetupError(f"{path.name}: the file has only {len(group.columns)} column(s); it needs a participant "
                              "ID and at least one other column.")
         return cls(path.parent, concepts, [group], folder=False, name=path.stem, sample_rows=sample_rows)
+
+    @classmethod
+    def resume(cls, path: str | Path, concepts: ConceptRegistry, draft: str | Path, *,
+               sample_rows: int = SAMPLE_ROWS) -> "SetupSession":
+        """Continue a draft: its answers are applied again, with the same checks, and only the questions left
+        open (and those that depend on them) are asked. An answer that no longer fits is asked again."""
+        saved = _draft_answers(Path(draft))
+        session = cls.start(path, concepts, sample_rows=sample_rows)
+        session._to_replay = saved
+        session._replay()
+        return session
 
     @classmethod
     def _start_folder(cls, path: Path, concepts: ConceptRegistry, sample_rows: int) -> "SetupSession":
@@ -425,23 +439,55 @@ class SetupSession:
     def question(self) -> Question | None:
         """The next unanswered question, or None when the configuration is complete."""
         for q in self._questions():
-            if q.key not in self.answers:
+            if not self.settled(q.key):
                 return q
         return None
 
+    def settled(self, key: str) -> bool:
+        """The question is answered or left open."""
+        return key in self.answers or key in self.left_open
+
     def answer(self, value: str) -> None:
         """Answer the current question. An empty answer accepts the suggestion. Raises AnswerError if invalid."""
-        q = self.question
-        if q is None:
-            raise AnswerError("Every question has been answered.")
+        q = self._current()
         value = (value or "").strip()
         if q.optional and value.casefold() == SKIP:
             value = ""
-        elif not value:
-            if q.suggestion is not None:
-                value = q.suggestion
-            elif not q.optional:
-                raise AnswerError("This question needs an answer.")
+        elif not value and q.suggestion is not None:
+            value = q.suggestion
+        self._accept(q, value)
+        self._replay()
+
+    def leave_open(self) -> None:
+        """Leave the current question open, to be answered later in a draft. Questions that depend on it are not
+        asked until it is answered."""
+        self.left_open.append(self._current().key)
+        self._replay()
+
+    def take_resume_note(self, key: str) -> str | None:
+        """Why the resumed draft's answer to this question was not accepted; given once."""
+        return self.resume_notes.pop(key, None)
+
+    def _replay(self) -> None:
+        """Apply the resumed draft's answers while the current question has one."""
+        while (q := self.question) is not None and q.key in self._to_replay:
+            value = self._to_replay.pop(q.key)
+            try:
+                self._accept(q, value)
+            except AnswerError as exc:
+                self.resume_notes[q.key] = f"Your earlier answer '{value}' was not accepted: {exc}"
+                return
+
+    def _current(self) -> Question:
+        q = self.question
+        if q is None:
+            raise AnswerError("Every question has been answered or left open.")
+        return q
+
+    def _accept(self, q: Question, value: str) -> None:
+        """Check and store a final answer: an empty answer leaves an optional detail out."""
+        if not value and not q.optional:
+            raise AnswerError("This question needs an answer.")
         if q.key == "source_name" and not re.fullmatch(_SOURCE_NAME_RE, value):
             raise AnswerError("The name must start with a lowercase letter and use only lowercase letters, digits "
                               "and underscores, e.g. my_study.")
@@ -461,7 +507,7 @@ class SetupSession:
             yield from table.structure_questions()
             if not table.included or not table.structure_done:
                 continue
-            if "date_shifted" not in self.answers:
+            if not self.settled("date_shifted"):
                 why = ("Shifted dates are not real calendar dates, so weekdays and seasons cannot be analysed."
                        if table.get("table_kind") == READINGS else
                        "This applies to the whole source, e.g. visit or birth dates in this file and dates in "
@@ -482,6 +528,10 @@ class SetupSession:
         confirmed by the analyst) and answers only, never other sample values."""
         if self.question is not None:
             raise AnswerError(f"Not finished: '{self.question.prompt}' is still unanswered.")
+        if self.left_open:
+            prompts = self.open_questions()
+            raise AnswerError(f"Not finished: {_count(len(prompts), 'open question')}: "
+                              + "; ".join(prompts.values()) + " Save a draft instead.")
         out = _Rendered()
         tables = [t.render(out) for t in self.included_tables()]
         zones = {t.get("timezone") for t in self.included_tables() if t.get("table_kind") == READINGS}
@@ -501,6 +551,47 @@ class SetupSession:
         header = ("# Source configuration created with `pghd-ready new-source`.\n"
                   "# Review every value before use; it contains column names, type labels and your answers only.\n")
         return header + yaml.safe_dump(self.to_mapping(), sort_keys=False, allow_unicode=True)
+
+    # ----------------------------------------------------------------- drafts
+    def open_questions(self) -> dict[str, str]:
+        """Prompts of the questions left open, and of the current question if the session stops here."""
+        prompts = {q.key: q.prompt for q in self._questions() if q.key in self.left_open}
+        current = self.question
+        if current is not None:
+            prompts[current.key] = current.prompt
+        return prompts
+
+    def to_draft_mapping(self) -> dict[str, Any]:
+        """A draft: the open questions and the answers so far, including those of a resumed draft not yet
+        applied again. Never sample values."""
+        not_yet_applied = {k: v for k, v in self._to_replay.items() if k not in self.answers}
+        return {"draft": {"open_questions": self.open_questions(), "answers": {**self.answers, **not_yet_applied}}}
+
+    def to_draft_yaml(self) -> str:
+        header = ("# Draft source configuration created with `pghd-ready new-source`. It cannot be ingested yet.\n"
+                  f"# {RESUME_HINT}\n"
+                  "# A colleague can add an answer under 'answers'. It contains column names, type labels and "
+                  "answers only.\n")
+        return header + yaml.safe_dump(self.to_draft_mapping(), sort_keys=False, allow_unicode=True)
+
+
+def _draft_answers(path: Path) -> dict[str, str]:
+    """The answers saved in a draft. YAML that a colleague edited by hand may hold numbers or yes/no as
+    booleans; an empty answer (null) counts as not answered."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise SetupError(f"{path}: the draft could not be read ({exc}).") from exc
+    draft = data.get("draft") if isinstance(data, dict) else None
+    answers = draft.get("answers") if isinstance(draft, dict) else None
+    if not isinstance(answers, dict):
+        raise SetupError(f"{path} is not a draft saved by `pghd-ready new-source`; only drafts can be resumed.")
+    return {str(key): ("yes" if value else "no") if isinstance(value, bool) else str(value)
+            for key, value in answers.items() if value is not None}
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
 
 
 @dataclass
@@ -579,6 +670,9 @@ class _Table:
     def has(self, qid: str) -> bool:
         return self.key(qid) in self.s.answers
 
+    def is_open(self, qid: str) -> bool:
+        return self.key(qid) in self.s.left_open
+
     def q(self, qid: str, prompt: str, help: str, **kw: Any) -> Question:
         return Question(qid, prompt, help, key=self.key(qid), table=self.number, **kw)
 
@@ -589,11 +683,13 @@ class _Table:
     @property
     def structure_done(self) -> bool:
         """Everything before the column questions is answered."""
+        if not self.has("table_kind"):
+            return False  # the column questions depend on it, even when it is left open
         last = "table_kind" if self.get("table_kind") != READINGS else "timezone"
         if self.get("timezone") not in (None, OFFSETS, LOCAL):
             documented = self.get(follow_up("timezone", "documented"))
             last = follow_up("timezone", {"yes": "evidence", "no": "rationale"}.get(documented, "documented"))
-        return self.has(last)
+        return self.s.settled(self.key(last))
 
     @property
     def name(self) -> str:
@@ -601,7 +697,13 @@ class _Table:
 
     # ---- questions
     def structure_questions(self):
-        """Files, participant ID, kind of file and timestamps."""
+        """Files, participant ID, kind of file and timestamps; nothing after a question left open."""
+        for q in self._structure_questions():
+            yield q
+            if self.is_open(q.id):
+                return
+
+    def _structure_questions(self):
         if self.s.folder:
             yield from self._file_questions()
             if not self.included:
@@ -886,7 +988,7 @@ class _Table:
             raise AnswerError(f"{self.group.files[0]} cannot be set up by the wizard; answer no.")
         readable = [t for t in self.s.tables if not t.group.problem]
         if qid == "include" and value == "no" and self is readable[-1]:
-            if not any(t.included for t in readable[:-1]):
+            if not any(t.included or t.is_open("include") for t in readable[:-1]):
                 raise AnswerError("Set up at least one table; otherwise there is nothing to ingest.")
         if qid == "table_name":
             if not re.fullmatch(_SOURCE_NAME_RE, value):
@@ -958,7 +1060,8 @@ class _Table:
         if qid.startswith("unit:"):
             self._validate_unit(self.get(f"map_column:{qid[len('unit:'):]}"), value)
         if qid.startswith("map_column:") and not value and qid == f"map_column:{self._items()[-1]}":
-            if not any(self.get(f"map_column:{c}") for c in self._items()[:-1]):
+            if not any(self.get(f"map_column:{c}") or self.is_open(f"map_column:{c}")
+                       for c in self._items()[:-1]):
                 raise AnswerError("Map at least one column to a concept; otherwise there is nothing to ingest.")
 
     def _validate_files(self, value: str) -> None:
