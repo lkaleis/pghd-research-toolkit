@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import fnmatch
 import math
+from difflib import SequenceMatcher
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,7 +27,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 import pandas as pd
 import yaml
 
-from .concepts import ConceptError, ConceptKind, ConceptRegistry, ValueType
+from .concepts import PGHD_DOMAINS, Concept, ConceptError, ConceptKind, ConceptRegistry, ValueType
 from .config import RESUME_HINT, normalize_header
 from .units import is_known_unit
 from .source_inspection import MAX_PREVIEW_ROWS, InspectionError, inspect_source
@@ -58,6 +59,10 @@ YES_NO = ("yes", "no")
 READINGS, PARTICIPANTS = "readings", "participants"
 ORIGINS = ("native", "interpolated", "unknown")
 SKIP = "skip"
+NEW = "new"  # answer to a concept question: define a study concept for this column
+VALUE_TYPES = tuple(v.value for v in ValueType)  # numeric, ordinal, categorical
+SHOWN_CLOSEST = 3  # existing concepts shown before a study concept is defined
+CLOSE_ENOUGH = 0.6  # shared words (share of the name's words) plus name similarity; below this a concept is not shown
 # Common ways a unit is written in a header, mapped to the toolkit's UCUM codes (case-insensitive).
 # Used only to suggest a unit, which the analyst confirms; never applied to values.
 # Deliberately excluded: ambiguous forms such as "m" (metres or minutes) and "hr" (hours or heart rate),
@@ -294,6 +299,20 @@ def _parse(values: list[str], fmt: str) -> pd.Series:
         raise AnswerError(f"'{fmt}' is not a valid date and time format ({exc}).") from exc
 
 
+def _check_known_unit(unit: str, examples: str) -> None:
+    if not is_known_unit(unit):
+        code = WRITTEN_UNITS.get(unit.casefold())
+        hint = f" Did you mean {code}?" if code and is_known_unit(code) else f" Use a UCUM code such as {examples}."
+        raise AnswerError(f"'{unit}' is not a unit the toolkit knows.{hint}")
+
+
+def _is_number(text: str) -> bool:
+    try:
+        return math.isfinite(float(text))
+    except ValueError:
+        return False
+
+
 def _type_samples(root: Path, files: list[str], sheet: str | None, header_row: int, type_column: str,
                   value_column: str | None) -> dict[str, list[str]]:
     """Each type value in a long export, in order of first appearance, with sample values of its readings.
@@ -456,6 +475,8 @@ class SetupSession:
         value = (value or "").strip()
         if q.optional and value.casefold() == SKIP:
             value = ""
+        elif q.id.startswith("map_column:") and value.casefold() == NEW:
+            value = NEW
         elif not value and q.suggestion is not None:
             value = q.suggestion
         self._accept(q, value)
@@ -558,6 +579,48 @@ class SetupSession:
     def included_tables(self) -> list["_Table"]:
         return [t for t in self.tables if t.included]
 
+    # ----------------------------------------------------------------- study concepts
+    def study_concepts(self) -> dict[str, Concept]:
+        """Study concepts fully defined so far, by ID: built from the answers, so going back and drafts need nothing
+        extra."""
+        found: dict[str, Concept] = {}
+        for table in self.included_tables():
+            for item in table._items():
+                concept = table._study_concept(item)
+                if concept is not None:
+                    found[concept.id] = concept
+        return found
+
+    @property
+    def all_concepts(self) -> ConceptRegistry:
+        """The registries the session was started with, plus the study concepts defined so far."""
+        return ConceptRegistry({**self.concepts.concepts, **self.study_concepts()})
+
+    def study_registry(self) -> dict[str, Any] | None:
+        """The study concept registry to save next to the configuration, or None if no study concept was defined.
+        Never written into the shared or condition registries."""
+        study = self.study_concepts()
+        if not study:
+            return None
+        concepts: dict[str, Any] = {}
+        for c in study.values():
+            spec: dict[str, Any] = {"kind": c.kind.value, "value_type": c.value_type.value, "description": c.description}
+            if c.canonical_unit is not None:
+                spec["canonical_unit"] = c.canonical_unit
+            if c.domains:
+                spec["domains"] = list(c.domains)
+            concepts[c.id] = spec
+        return {"concepts": concepts}
+
+    def study_registry_yaml(self) -> str | None:
+        registry = self.study_registry()
+        if registry is None:
+            return None
+        header = (f"# Study concept registry for source '{self.answers.get('source_name')}', created with "
+                  "`pghd-ready new-source`.\n# Load it with --concepts together with the shared and condition "
+                  "registries. Concepts move into a shared registry only through a deliberate change.\n")
+        return header + yaml.safe_dump(registry, sort_keys=False, allow_unicode=True)
+
     # ----------------------------------------------------------------- rendering
     def to_mapping(self) -> dict[str, Any]:
         """The source configuration as a mapping. Contains column names, the type labels of a long export (each
@@ -598,7 +661,8 @@ class SetupSession:
 
         mapping = self.to_mapping()
         try:
-            result = ingest_source(SourceConfig.from_mapping(mapping), self.root, self.concepts, max_rows=row_limit)
+            result = ingest_source(SourceConfig.from_mapping(mapping), self.root, self.all_concepts,
+                                   max_rows=row_limit)
         except (ConfigError, IngestError) as exc:  # explained in plain language by ingestion
             return TrialRun(row_limit, problem=str(exc))
         except Exception as exc:  # unexpected: shown with its kind, and the wizard keeps running
@@ -730,6 +794,7 @@ class _Table:
         self._headers: dict[str | None, tuple[int, list[str]]] = {None: (group.header_row, group.first_lines)}
         self.prefix = f"{number}/" if session.folder else ""
         self._long_reads: dict[tuple[str, str | None], dict[str, list[str]]] = {}
+        self._closest_cache: dict[tuple, list[Concept]] = {}
 
     # ---- what the files contain, read with the chosen worksheet and header line
     @property
@@ -944,31 +1009,150 @@ class _Table:
             yield from self._long_questions()
             if not self.has("long_value_column") and self.get("long_type_column") != NO:
                 return
+        concepts = self.s.all_concepts
         for col in self._items():
             suggested = self._suggest_concept(self._name(col))
             verb = "measure" if self._kind() is ConceptKind.OBSERVATION else "describe"
             yield self.q(
                 f"map_column:{col}", f"Which concept does {self._called(col)} {verb}?",
-                f"Enter a concept ID, or '{SKIP}' to leave it out"
-                + (" (Enter also leaves it out when nothing is suggested)." if suggested is None else "."),
+                f"Enter a concept ID, '{SKIP}' to leave it out, or '{NEW}' to define a study concept for this study"
+                + (" (Enter also leaves it out when nothing is suggested). " + self._closest_text(col)
+                   if suggested is None else "."),
                 suggestion=suggested, samples=self._shown(col), choices=self._kind_concepts(col),
                 optional=True, subject=self._called(col).removeprefix("column "),
-                suggestion_detail=self.s.concepts.get(suggested).description if suggested else None)
-            concept = self.get(f"map_column:{col}")
-            if concept and self.s.concepts.get(concept).canonical_unit is not None:
-                stored = self.s.concepts.get(concept).canonical_unit
-                unit = self._suggest_unit(self._name(col), concept)
+                suggestion_detail=concepts.get(suggested).description if suggested else None)
+            if self.get(f"map_column:{col}") == NEW:
+                yield from self._study_questions(col)
+            concept = self._concept(col)
+            if concept and concepts.get(concept).canonical_unit is not None:
+                stored = concepts.get(concept).canonical_unit
+                stated = self._suggest_unit(self._name(col), concept)
+                unit = stated or (stored if concept in self.s.study_concepts() else None)
                 yield self.q(
                     f"unit:{col}", f"Which unit is {self._called(col)} recorded in?",
                     f"Use a UCUM unit code, e.g. mg/dL, /min or kg. {concept} is stored in {stored}; "
                     "other units are converted when a conversion is defined.",
                     suggestion=unit, samples=self._shown(col),
-                    suggestion_detail=f"stated in the {'type' if self._type_of(col) else 'column'} name"
-                    if unit else None)
+                    suggestion_detail=(f"stated in the {'type' if self._type_of(col) else 'column'} name" if stated
+                                       else "the unit you gave the study concept" if unit else None))
                 if self.has(f"unit:{col}"):
                     yield from self._detail_questions(col, self.get(f"unit:{col}"))
             elif concept:
                 yield from self._detail_questions(col, None)
+
+    def _study_key(self, item: str, part: str) -> str:
+        """Id of a question defining the study concept for a column or type, e.g. map_column_study_id:HR."""
+        return follow_up(f"map_column:{item}", f"study_{part}")
+
+    def _value_types(self) -> tuple[str, ...]:
+        """Value types a study concept can have here: ingestion does not yet support categorical readings."""
+        if self._kind() is ConceptKind.OBSERVATION:
+            return tuple(v for v in VALUE_TYPES if v != ValueType.CATEGORICAL.value)
+        return VALUE_TYPES
+
+    def _study_questions(self, col: str):
+        """Define a study concept for a column no existing concept fits; its kind follows the kind of file."""
+        part = lambda name: self._study_key(col, name)  # noqa: E731
+        yield self.q(
+            part("id"), f"Short name (ID) for the new study concept for {self._called(col)}?",
+            "lower_snake_case, e.g. breathing_rate. Use an existing concept instead if one fits. "
+            + self._closest_text(col), suggestion=snake(self._name(col)))
+        concept_id = self.get(part("id"))
+        if concept_id is None:
+            return
+        yield self.q(part("description"), f"Describe {concept_id} in one sentence.",
+                     "Say what is measured or recorded and how, e.g. 'Breaths per minute, from the wrist sensor'. "
+                     "It is saved in the study concept registry.")
+        if not self.has(part("description")):
+            return
+        types = self._value_types()
+        readings = self._kind() is ConceptKind.OBSERVATION
+        yield self.q(
+            part("value_type"), f"What kind of values does {concept_id} have? ({'/'.join(types)})",
+            "numeric: amounts with a unit; ordinal: ordered codes such as 1 to 5"
+            + ("; categorical: labels such as left/right. " if not readings else
+               ". Labels such as left/right (categorical) are not supported for readings yet. ")
+            + f"{concept_id} is "
+            + ("a measurement over time, as this file records readings." if readings
+               else "a fact about each participant, as this file holds participant facts."),
+            suggestion=self._suggest_value_type(col), samples=self._shown(col), choices=types)
+        value_type = self.get(part("value_type"))
+        if value_type is None:
+            return
+        if value_type == ValueType.NUMERIC.value:  # ordinal and categorical concepts take no unit
+            yield self.q(
+                part("unit"), f"Which unit should {concept_id} be stored in?",
+                "A UCUM unit code the toolkit knows, e.g. /min, kg, h, % or 1 for a plain number.",
+                suggestion=header_unit(self._name(col)), samples=self._shown(col))
+            if not self.has(part("unit")):
+                return
+        yield self.q(
+            part("domains"), f"Which PGHD domains does {concept_id} belong to? Enter any of "
+            f"{', '.join(PGHD_DOMAINS)}, separated by commas, or press Enter for none.",
+            "Descriptive only: used to count records per domain in reports.", optional=True)
+
+    def _build_study_concept(self, item: str, domains: str) -> Concept:
+        """The study concept from its answers; raises ConceptError or ValueError if they do not make one."""
+        part = lambda name: self.get(self._study_key(item, name))  # noqa: E731
+        return Concept(id=part("id"), kind=self._kind(), value_type=ValueType(part("value_type")),
+                       description=part("description"), canonical_unit=part("unit") or None,
+                       domains=tuple(d.strip() for d in domains.split(",") if d.strip()))
+
+    def _study_concept(self, item: str) -> Concept | None:
+        """The study concept fully defined for this column or type, if any."""
+        if self.get(f"map_column:{item}") != NEW or not self.has(self._study_key(item, "domains")):
+            return None
+        try:
+            return self._build_study_concept(item, self.get(self._study_key(item, "domains")))
+        except (ConceptError, ValueError):
+            return None  # checked when answered; an inconsistent hand-edited draft is asked again
+
+    def _concept(self, item: str) -> str | None:
+        """The concept a column or type is mapped to: an existing one, or its study concept once defined."""
+        answer = self.get(f"map_column:{item}")
+        if answer != NEW:
+            return answer
+        concept = self._study_concept(item)
+        return concept.id if concept else None
+
+    def _closest(self, item: str) -> list[Concept]:
+        """Concepts of this file's kind (study concepts included) whose ID or description is like the column or
+        type name; unrelated ones are left out."""
+        own = self._study_concept(item)
+        pool = [c for c in self.s.all_concepts.concepts.values()
+                if c.kind is self._kind() and (own is None or c.id != own.id)]
+        key = (item, self._kind(), tuple(sorted(c.id for c in pool)))
+        if key not in self._closest_cache:
+            self._closest_cache[key] = self._rank_closest(item, pool)
+        return self._closest_cache[key]
+
+    def _rank_closest(self, item: str, pool: list[Concept]) -> list[Concept]:
+        name = self._name(item)
+        words = set(_words(name)) - GENERIC_WORDS or set(_words(name))
+
+        def score(c: Concept) -> float:
+            shared = words & set(_words(c.id.replace("_", " ") + " " + c.description))
+            return len(shared) / max(len(words), 1) + SequenceMatcher(None, snake(name), c.id).ratio()
+
+        close = [c for c in pool if score(c) >= CLOSE_ENOUGH]
+        return sorted(close, key=lambda c: (-score(c), c.id))[:SHOWN_CLOSEST]
+
+    def _closest_text(self, item: str) -> str:
+        closest = self._closest(item)
+        if not closest:
+            return "No existing concept looks close."
+        return "Closest existing concepts: " + "; ".join(f"{c.id} ({c.description})" for c in closest) + "."
+
+    def _suggest_value_type(self, item: str) -> str | None:
+        """numeric if every sample value is a number; categorical (participant facts only) if none is."""
+        samples = (self._samples.get(item, []) if self._type_of(item) is None
+                   else self._type_samples().get(self._type_of(item), []))
+        numbers = sum(_is_number(v) for v in samples)
+        if samples and numbers == len(samples):
+            return ValueType.NUMERIC.value
+        if samples and numbers == 0 and ValueType.CATEGORICAL.value in self._value_types():
+            return ValueType.CATEGORICAL.value
+        return None
 
     def _long_questions(self):
         """Is this a long export (one column says what each reading is)? Then which column holds the values."""
@@ -1170,10 +1354,12 @@ class _Table:
         if qid == "table_kind" and value == READINGS and len(self._id_free_columns()) < 2:
             raise AnswerError("A readings file needs a participant ID, a timestamp and at least one value column; "
                               f"apart from the participant ID this file has only {len(self._id_free_columns())} column(s).")
-        if qid.startswith("map_column:") and value:
+        if qid.startswith("map_column:") and value and value != NEW:
             self._validate_concept(qid.split(":", 1)[1], value)
+        if kind.startswith("map_column_study_"):
+            self._validate_study(kind.removeprefix("map_column_study_"), qid.split(":", 1)[1], value)
         if qid.startswith("unit:"):
-            self._validate_unit(self.get(f"map_column:{qid[len('unit:'):]}"), value)
+            self._validate_unit(self._concept(qid[len('unit:'):]), value)
         if qid.startswith("map_column:") and not value and qid == f"map_column:{self._items()[-1]}":
             if not any(self.get(f"map_column:{c}") or self.is_open(f"map_column:{c}")
                        for c in self._items()[:-1]):
@@ -1210,9 +1396,10 @@ class _Table:
                 raise AnswerError(f"'{value}' does not match the path {rel}.")
 
     def _validate_concept(self, col: str, concept_id: str) -> None:
-        if concept_id not in self.s.concepts:
-            raise AnswerError(f"'{concept_id}' is not a known concept.")
-        kind = self.s.concepts.get(concept_id).kind
+        concepts = self.s.all_concepts
+        if concept_id not in concepts:
+            raise AnswerError(f"'{concept_id}' is not a known concept. Answer '{NEW}' to define a study concept.")
+        kind = concepts.get(concept_id).kind
         if kind is not self._kind():
             if kind is ConceptKind.ATTRIBUTE:
                 raise AnswerError(f"'{concept_id}' is a participant fact, but this file records readings over time; "
@@ -1221,16 +1408,44 @@ class _Table:
                               "participant; choose a participant concept.")
         if kind is ConceptKind.ATTRIBUTE:
             for table, other in self._attribute_mappings(col):
-                if table.get(f"map_column:{other}") == concept_id:
+                if table._concept(other) == concept_id:
                     where = f"column '{other}'" + (f" of table '{table.name}'" if table is not self else "")
                     raise AnswerError(f"'{concept_id}' is already mapped from {where}.")
+
+    def _validate_study(self, part: str, col: str, value: str) -> None:
+        """Checks for one answer defining a study concept: the same rules as for concepts in shared registries."""
+        if part == "id":
+            if not re.fullmatch(_SOURCE_NAME_RE, value):
+                raise AnswerError("The ID must start with a lowercase letter and use only lowercase letters, digits "
+                                  "and underscores, e.g. breathing_rate.")
+            if value in self.s.concepts:
+                raise AnswerError(f"'{value}' already exists as a concept. Go back ('back') and map the column to "
+                                  "it, or choose another ID.")
+            for table in self.s.included_tables():
+                for item in table._items():
+                    other = table._study_concept(item)
+                    if other is not None and other.id == value and not (table is self and item == col):
+                        raise AnswerError(f"'{value}' is already a study concept for {table._called(item)}. Go back "
+                                          "('back') and map this column to it, or choose another ID.")
+        elif part == "value_type" and value not in self._value_types():
+            if value == ValueType.CATEGORICAL.value:
+                raise AnswerError("Labels (categorical) are not supported for readings yet; answer numeric or "
+                                  "ordinal, or skip this column.")
+            raise AnswerError(f"Please answer {' or '.join(self._value_types())}.")
+        elif part == "unit":
+            _check_known_unit(value, "/min or kg")
+        elif part == "domains":
+            try:
+                self._build_study_concept(col, value)
+            except ConceptError as exc:
+                raise AnswerError(str(exc)) from exc
 
     def _error_codes(self, col: str, text: str) -> list:
         """Codes from a comma-separated answer; numbers for numeric or ordinal concepts."""
         codes = [c.strip() for c in text.split(",") if c.strip()]
         if not codes:
             raise AnswerError("Enter at least one error code, or press Enter if there are none.")
-        concept = self.s.concepts.get(self.get(f"map_column:{col}"))
+        concept = self.s.all_concepts.get(self._concept(col))
         if concept.value_type is ValueType.CATEGORICAL:
             return codes
         numbers = []
@@ -1245,11 +1460,8 @@ class _Table:
         return numbers
 
     def _validate_unit(self, concept_id: str, unit: str) -> None:
-        if not is_known_unit(unit):
-            code = WRITTEN_UNITS.get(unit.casefold())
-            hint = f" Did you mean {code}?" if code and is_known_unit(code) else " Use a UCUM code such as mg/dL or /min."
-            raise AnswerError(f"'{unit}' is not a unit the toolkit knows.{hint}")
-        concept = self.s.concepts.get(concept_id)
+        _check_known_unit(unit, "mg/dL or /min")
+        concept = self.s.all_concepts.get(concept_id)
         try:
             concept.factor_to_canonical(unit)
         except ConceptError as exc:
@@ -1445,8 +1657,8 @@ class _Table:
         kind = self._kind()
         used = set()
         if kind is ConceptKind.ATTRIBUTE:
-            used = {t.get(f"map_column:{c}") for t, c in self._attribute_mappings(column)}
-        return tuple(sorted(c.id for c in self.s.concepts.concepts.values() if c.kind is kind and c.id not in used))
+            used = {t._concept(c) for t, c in self._attribute_mappings(column)}
+        return tuple(sorted(c.id for c in self.s.all_concepts.concepts.values() if c.kind is kind and c.id not in used))
 
     # ---- rendering
     def render(self, out: _Rendered) -> dict[str, Any]:
@@ -1458,9 +1670,8 @@ class _Table:
             table["read"] = {"header_row": header_row}
         table["participant_id"] = self._render_participant_id()
         if self._kind() is ConceptKind.ATTRIBUTE:
-            table["attributes"] = [self._attribute(col, out) for col in self._value_columns()
-                                   if self.get(f"map_column:{col}")]
-            return table
+            table["attributes"] = [self._attribute(col, out) for col in self._value_columns() if self._concept(col)]
+            return self._with_skipped(table)
         tz = self.get("timezone")
         timestamp: dict[str, Any] = {"column": [self.get("timestamp_column")], "format": self.get("timestamp_format")}
         if tz not in (OFFSETS, LOCAL):
@@ -1470,7 +1681,7 @@ class _Table:
                                          if self.s.folder else f"Timestamps are local clock time in {tz}.", out))
         observations = []
         for col in self._items():
-            concept = self.get(f"map_column:{col}")
+            concept = self._concept(col)
             if not concept:
                 continue
             base = snake(self._name(col))
@@ -1502,6 +1713,16 @@ class _Table:
                 obs["required"] = True
             observations.append(obs)
         table.update(timestamp=timestamp, observations=observations)
+        return self._with_skipped(table)
+
+    def _with_skipped(self, table: dict[str, Any]) -> dict[str, Any]:
+        """Record the columns (or long-export types) the analyst left out; ingestion ignores this list."""
+        left_out = [item for item in self._items() if self.get(f"map_column:{item}") == ""]
+        skipped = {key: names for key, names in (
+            ("columns", [i for i in left_out if self._type_of(i) is None]),
+            ("types", [self._type_of(i) for i in left_out if self._type_of(i) is not None])) if names}
+        if skipped:
+            table["skipped"] = skipped
         return table
 
     def _render_files(self) -> dict[str, Any]:
@@ -1523,7 +1744,7 @@ class _Table:
         return spec
 
     def _attribute(self, col: str, out: _Rendered) -> dict[str, Any]:
-        concept = self.get(f"map_column:{col}")
+        concept = self._concept(col)
         attribute: dict[str, Any] = {"concept": concept, "column": [col]}
         if self.has(f"unit:{col}"):
             attribute["unit"] = self.get(f"unit:{col}")

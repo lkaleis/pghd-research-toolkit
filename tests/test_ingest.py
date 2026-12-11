@@ -611,3 +611,13 @@ def test_a_capped_file_counts_lines_only_up_to_the_last_row_read(tmp_path):
                        "observations": [{"stream_id": "hr", "concept": "heart_rate", "column": "bpm", "unit": "/min"}]}]}
     stats = ingest_source(SourceConfig.from_mapping(cfg), tmp_path, syn.concepts(), max_rows=2).file_stats.iloc[0]
     assert (stats["n_records"], stats["n_physical_lines"], stats["n_blank_lines"]) == (2, 4, 1)
+
+
+def test_skipped_columns_are_ignored_by_ingestion(wide, result):
+    """`skipped` only records what the analyst left out; outputs are the same as without it."""
+    root, _ = wide
+    cfg = syn.wide_config()
+    cfg["tables"][DEVICE]["skipped"] = {"columns": ["Note"], "types": ["unused"]}
+    with_skipped = ingest_source(SourceConfig.from_mapping(cfg), root, syn.concepts())
+    pd.testing.assert_frame_equal(with_skipped.observations, result.observations)
+    pd.testing.assert_frame_equal(with_skipped.file_stats, result.file_stats)

@@ -60,6 +60,21 @@ def test_invalid_configs_are_rejected(mutate, match):
         SourceConfig.from_mapping(cfg)
 
 
+def test_skipped_columns_and_types_are_recorded():
+    cfg = syn.wide_config()
+    cfg["tables"][DEVICE]["skipped"] = {"columns": ["Battery"], "types": ["note"]}
+    table = SourceConfig.from_mapping(cfg).tables[DEVICE]
+    assert (table.skipped_columns, table.skipped_types) == (("Battery",), ("note",))
+
+
+@pytest.mark.parametrize("skipped", [["Battery"], {"columns": "Battery"}, {"columns": [""]}, {"rows": ["x"]}])
+def test_a_malformed_skipped_list_is_rejected(skipped):
+    cfg = syn.wide_config()
+    cfg["tables"][DEVICE]["skipped"] = skipped
+    with pytest.raises(ConfigError, match="skipped"):
+        SourceConfig.from_mapping(cfg)
+
+
 def test_a_draft_is_refused_and_its_open_questions_are_named():
     draft = {"draft": {"open_questions": {"timezone": "Which timezone are these times in?",
                                           "date_shifted": "Were the dates in this source shifted?"},

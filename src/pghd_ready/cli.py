@@ -150,30 +150,60 @@ def _new_source(args: argparse.Namespace) -> int:
         if draft:
             listed = "\n".join(f"  - {prompt}" for prompt in session.open_questions().values())
             print(f"\n{len(session.open_questions())} open question(s); they are saved in a draft:\n{listed}")
+        registry = None if draft else session.study_registry_yaml()
+
+        def refused(path: Path) -> Path | None:
+            """The existing file that saving at ``path`` would overwrite, if any."""
+            if not may_write(path):
+                return path
+            if registry is not None and study_registry_path(path).exists():
+                return study_registry_path(path)
+            return None
+
         out = args.out
+        if out is not None and refused(out):
+            print(f"new-source FAILED: {refused(out)} already exists; it is never overwritten.", file=sys.stderr)
+            return 1
         while out is None:
             name = session.answers.get("source_name") or snake(session.name)
             default = args.resume or Path("configs") / "sources" / f"{name}.yaml"
             print(f"\nWhere should the {'draft' if draft else 'configuration'} be saved?\n"
                   f"  Suggested: {default}  (press Enter to accept)")
             candidate = Path(input("> ").strip() or default)
-            if not may_write(candidate):
-                print(f"  Not accepted: {candidate} already exists; it is never overwritten.")
+            if refused(candidate):
+                print(f"  Not accepted: {refused(candidate)} already exists; it is never overwritten.")
             else:
                 out = candidate
     except (EOFError, KeyboardInterrupt):
         print("\nnew-source stopped before the end. Nothing was saved.", file=sys.stderr)
         return 1
     text = session.to_draft_yaml() if draft else session.to_yaml()
+    if registry is not None:  # first, so a saved configuration never names concepts that were not saved
+        try:
+            _write_new(study_registry_path(out), registry, replace=False)
+        except OSError as exc:
+            print(f"new-source FAILED: could not save the study concept registry {study_registry_path(out)}: {exc}. "
+                  "Nothing was saved; the configuration and the registry are printed below so they are not lost.",
+                  file=sys.stderr)
+            print(text)
+            print(registry)
+            return 1
     try:
         _write_new(out, text, replace=args.resume is not None and out.resolve() == args.resume.resolve())
     except OSError as exc:
+        if registry is not None:
+            study_registry_path(out).unlink(missing_ok=True)  # just created above; it belongs to this configuration
         print(f"new-source FAILED: could not save {out}: {exc}. Your answers were not saved; the "
               f"{'draft' if draft else 'configuration'} is printed below so it is not lost.", file=sys.stderr)
         print(text)
+        if registry is not None:
+            print(registry)
         return 1
+    if registry is not None:
+        print(f"\nSaved the study concepts: {study_registry_path(out)} (the shared registries are unchanged)")
     q = shlex.quote
-    concept_args = " ".join(q(str(c)) for c in args.concepts)
+    concepts = [*args.concepts, *([study_registry_path(out)] if registry is not None else [])]
+    concept_args = " ".join(q(str(c)) for c in concepts)
     if draft:
         print(f"\nSaved a draft: {out}")
         print("It cannot be ingested yet. Once you know the answers, continue with:")
@@ -184,6 +214,11 @@ def _new_source(args: argparse.Namespace) -> int:
     print(f"  pghd-ready ingest --source {q(str(out))} --concepts {concept_args} "
           f"--data-root {q(str(args.path if args.path.is_dir() else args.path.parent))} --out <output directory>")
     return 0
+
+
+def study_registry_path(config: Path) -> Path:
+    """Where the study concept registry of a configuration is saved: next to it, e.g. my_study.concepts.yaml."""
+    return config.with_name(f"{config.stem}.concepts.yaml")
 
 
 def _choose(prompt: str, choices: tuple[str, ...], default: str) -> str:
